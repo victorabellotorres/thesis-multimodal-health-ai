@@ -811,6 +811,24 @@ class EdgeTest(unittest.TestCase):
         self.assertEqual((image.shape, str(image.dtype)), ((1, 3, 64, 64), "float32"))
         self.assertTrue(0 <= image.min() and image.max() <= 1)
 
+    def test_tta_uses_the_8_symmetries_and_keeps_the_plain_score(self) -> None:
+        import json
+
+        import numpy as np
+
+        from nutrition5k.edge import d4_views, run_tta
+
+        image = np.random.default_rng(0).random((1, 3, 5, 5), dtype=np.float32)
+        views = d4_views(image)
+        self.assertEqual(len({view.tobytes() for view in views}), 8)
+        np.testing.assert_array_equal(views[0], image)
+        folder = run_tta(self.dataset, self.run_folder, self.output_root)
+        export = json.loads((folder / "export.json").read_text())
+        tta = json.loads((folder / "tta.json").read_text())["mean_pmae"]
+        for split in ("val", "test"):
+            self.assertAlmostEqual(tta[split]["plain"], export["mean_pmae"][split]["onnx"], places=6)
+        self.assertTrue((folder / "predictions_tta.csv").is_file())
+
     def test_hub_chain_shares_jobs_and_collects_results(self) -> None:
         import json
         import sys

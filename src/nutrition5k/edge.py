@@ -151,6 +151,36 @@ def predict_onnx(model: Path, records, scale, size: int) -> dict[str, TargetValu
     return _predictions(records, outputs, scale)
 
 
+def d4_views(array: np.ndarray) -> list[np.ndarray]:
+    """The 8 symmetries of a 1x3xSxS plate crop (quarter turns, then the same flipped), as in the "d4" augmentation."""
+    flips = (array, array[..., ::-1])
+    return [np.ascontiguousarray(np.rot90(image, turns, axes=(2, 3))) for image in flips for turns in range(4)]
+
+
+def run_tta(dataset: Dataset, run: Path, output_root: Path = EDGE_ROOT) -> Path:
+    """Test-time augmentation of the exported model, on this machine's CPU: the mean of its predictions over the 8
+    symmetries of the plate against the plain crop, on validation and test (``tta.json`` and
+    ``predictions_tta[_val].csv``). On a phone it costs 8 inferences per photo."""
+    folder = run_export(dataset, run, output_root)
+    if (folder / "tta.json").is_file():
+        return folder
+    config = json.loads((run / "config.json").read_text())
+    session = onnxruntime.InferenceSession(str(folder / "model.onnx"), providers=["CPUExecutionProvider"])
+    _, validation, test, _ = splits(dataset, config["validation_fraction"])
+    scores = {}
+    for split, suffix, records in (("val", "_val", validation), ("test", "", test)):
+        views = [[session.run(None, {INPUT: view})[0] for view in d4_views(plate_array(record.image, config["image_size"]))]
+                 for record in records]
+        plain = _predictions(records, [outputs[0] for outputs in views], config["target_scale"])
+        mean = _predictions(records, [np.mean(outputs, axis=0) for outputs in views], config["target_scale"])
+        write_predictions(folder / f"predictions_tta{suffix}.csv", mean)
+        scores[split] = {"plain": evaluate_predictions(records, plain)["mean_pmae"],
+                         "tta": evaluate_predictions(records, mean)["mean_pmae"]}
+    write_json(folder / "tta.json", {"run": str(run), "views": 8, "mean_pmae": scores,
+                                     "finished_at": datetime.now().isoformat(timespec="seconds")})
+    return folder
+
+
 def run_edge(
     dataset: Dataset, run: Path, config: EdgeConfig, wait: bool = True, output_root: Path = EDGE_ROOT
 ) -> Path:
