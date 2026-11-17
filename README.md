@@ -225,8 +225,7 @@ nothing is sent. The local files remain the record of the results.
 `vlm` asks a vision-language model for the five targets of every test (or
 validation) dish, zero-shot, as a reference: the same plate crop at 448 px and
 one fixed prompt (`PROMPT` in `vlm.py`) through an OpenAI-compatible chat API.
-Providers: `gemini` and `deepseek` (keys in `GEMINI_API_KEY` and
-`DEEPSEEK_API_KEY`), and `local` for a `llama-server` on port 8080. Answers,
+Providers: `gemini` (key in `GEMINI_API_KEY`, from the environment or `code/.env`, which `api.ipynb` loads) and `local` for a `llama-server` on port 8080. Answers,
 predictions and the usual `evaluation[_val].json` go to
 `outputs/vlm/<full|pilot>/<model>-<split>[-n<limit>]-<full|pilot>/`, with
 `responses.jsonl` (resumable) and `summary.json` (unparsed answers, tokens):
@@ -291,7 +290,7 @@ Notebooks:
 - `notebooks/reference/` runs the reference models: `experiments.ipynb` (pod)
   trains DINOv2-L and DINOv3-L with the common recipe at 4 depths (`all`, 12, 6,
   0 of 24 blocks); `qwen.ipynb` (pod) asks Qwen3-VL-4B through llama.cpp, and
-  `api.ipynb` (laptop) asks Gemini and DeepSeek, both zero-shot.
+  `api.ipynb` (laptop) asks Gemini 3.8 Flash and Gemini 4 Argon, both zero-shot.
 - `notebooks/edge/experiments.ipynb` (laptop) exports the finalists and the large references and measures them
   with AI Hub in steps: compute units, int8, other precisions and runtime, other phones.
 - `notebooks/results_general.ipynb` compares the finalists (averaged over

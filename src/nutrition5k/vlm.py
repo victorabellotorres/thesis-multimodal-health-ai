@@ -1,7 +1,7 @@
 """Zero-shot estimates from vision-language models (VLMs), as a reference for the trained models.
 
 The VLMs see the same plate crop and are scored with the same metrics, but they are never trained on Nutrition5k.
-Every model is reached through an OpenAI-compatible chat API: Gemini and DeepSeek in the cloud, and llama.cpp's
+Every model is reached through an OpenAI-compatible chat API: Gemini in the cloud, and llama.cpp's
 ``llama-server`` for a local model (Qwen3-VL on a pod). Only the standard library is used, so no SDK is needed.
 """
 
@@ -30,7 +30,6 @@ from .models.average import AverageBaseline
 # Provider → (OpenAI-compatible base URL, environment variable with the API key).
 PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
-    "deepseek": ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
     "local": ("http://127.0.0.1:8080/v1", None),  # llama-server
 }
 # One zero-shot prompt for every model, without hints about the camera or Nutrition5k. Fixed before the test call.

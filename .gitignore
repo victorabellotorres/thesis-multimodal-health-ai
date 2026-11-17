@@ -12,3 +12,6 @@
 *.tar
 hash-tar.txt
 /antiguo/
+
+# API keys (GEMINI_API_KEY=...), never in Git
+.env

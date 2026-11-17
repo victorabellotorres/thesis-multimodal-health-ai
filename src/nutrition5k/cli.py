@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     heads.add_argument("--num-workers", type=int, default=4, help="for the one-off feature extraction")
     vlm = commands.add_parser("vlm", help="zero-shot estimates from a vision-language model (reference)")
     vlm.add_argument("--model", required=True, help="model id at the provider, e.g. gemini-3.8-flash")
-    vlm.add_argument("--provider", choices=("gemini", "deepseek", "local"), required=True)
+    vlm.add_argument("--provider", choices=("gemini", "local"), required=True)
     vlm.add_argument("--split", choices=("test", "val"), default="test")
     vlm.add_argument("--limit", type=int, help="only the first N dishes (prompt check on val)")
     vlm.add_argument("--workers", type=int, default=8, help="parallel requests")
