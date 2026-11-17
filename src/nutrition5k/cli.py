@@ -95,6 +95,21 @@ def _parser() -> argparse.ArgumentParser:
     vlm.add_argument("--split", choices=("test", "val"), default="test")
     vlm.add_argument("--limit", type=int, help="only the first N dishes (prompt check on val)")
     vlm.add_argument("--workers", type=int, default=8, help="parallel requests")
+    export = commands.add_parser(
+        "export", help="export a trained run to ONNX and check it on validation and test (edge, no account)"
+    )
+    edge = commands.add_parser(
+        "edge", help="measure an exported run on a Snapdragon phone with Qualcomm AI Hub"
+    )
+    for command in (export, edge):
+        command.add_argument("--run", type=Path, required=True, help="run directory, e.g. outputs/mobilenet/full/v2/<run>")
+    edge.add_argument("--precision", choices=("fp32", "fp16", "int8", "int8_minmax", "w8a16", "mixed"), default="fp32")
+    edge.add_argument("--runtime", choices=("tflite", "qnn_dlc"), default="tflite", help="LiteRT or Qualcomm AI Engine Direct")
+    edge.add_argument("--device", default="Samsung Galaxy S25 (Family)", help="a name from `qai-hub list-devices`")
+    edge.add_argument("--unit", choices=("npu", "gpu", "cpu"), default="npu", help="compute unit asked for")
+    edge.add_argument("--accuracy", action="store_true", help="also run the validation and test dishes on the phone")
+    edge.add_argument("--calibration", type=int, default=500, help="training dishes for the quantize job")
+    edge.add_argument("--no-wait", action="store_true", help="submit the jobs and return; a later call collects them")
     predict = commands.add_parser(
         "predict", help="estimate one dish from its overhead image with a trained run"
     )
@@ -132,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
             return _predict(args.run, args.image)
         if args.command == "vlm":
             return _vlm(args)
+        if args.command in ("export", "edge"):
+            return _edge(args)
 
         dataset = load_dataset(DATA_ROOT, full=args.full)
         output = run_average_baseline(dataset, OUTPUT_ROOT)
@@ -321,6 +338,35 @@ def _vlm(args: argparse.Namespace) -> int:
         raise Nutrition5kError("run `nutrition5k preprocess` first: validation holds out whole scan groups")
     config = VLMConfig(args.model, args.provider, args.split, args.limit, workers=args.workers)
     print(f"results written to {run_vlm(dataset, RUNS_ROOT / 'vlm', config)}")
+    return 0
+
+
+def _edge(args: argparse.Namespace) -> int:
+    """`export`: ONNX file and local check. `edge`: one measurement on AI Hub (exports first if needed)."""
+    import json
+
+    for path in (args.run / "config.json", args.run / "best.pt"):
+        if not path.is_file():
+            raise Nutrition5kError(f"missing file: {path}")
+    from .edge import EdgeConfig, run_edge, run_export
+
+    # The run knows its split, so there is no --full here.
+    full = json.loads((args.run / "config.json").read_text())["dataset_mode"] == "full"
+    dataset = load_dataset(DATA_ROOT, full=full)
+    if args.command == "export":
+        output = run_export(dataset, args.run)
+        scores = json.loads((output / "export.json").read_text())["mean_pmae"]
+        for split, score in scores.items():
+            print(f"  {split} mean PMAE: ONNX {score['onnx']:.2f}%, PyTorch {score['pytorch']:.2f}%")
+    else:
+        config = EdgeConfig(args.precision, args.runtime, args.device, args.unit, args.accuracy, args.calibration)
+        output = run_edge(dataset, args.run, config, wait=not args.no_wait)
+        if args.no_wait and not (output / "summary.json").is_file():
+            print(f"jobs submitted for {output}")
+            return 0
+        summary = json.loads((output / "summary.json").read_text())
+        print(f"  {summary['latency_ms']:.2f} ms, layers per unit: {summary['layers']}")
+    print(f"results written to {output}")
     return 0
 
 

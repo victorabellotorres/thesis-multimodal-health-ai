@@ -14,6 +14,7 @@ notebooks/             thin entry points (local or RunPod)
   <family>/            experiments and results of one backbone family
   finalists/           experiments.ipynb: stage-3 runs of the finalists
   reference/           large backbones and Qwen3-VL (pod), zero-shot VLMs by API (laptop)
+  edge/                experiments.ipynb: export and AI Hub measurements (laptop)
   results_general      the finalists side by side
 src/nutrition5k/
   models/              model definitions: nutrition_net.py (shared regressor),
@@ -23,6 +24,7 @@ src/nutrition5k/
   training/            training and experiment runners (regression.py: shared
                        by every family)
   results.py           tables and charts read from outputs/ (results notebooks)
+  edge.py              ONNX export and measurements on Snapdragon phones (Qualcomm AI Hub)
   dataset.py           dataset records and deterministic splits
   evaluation.py        shared metrics and artifact writers
   vlm.py               zero-shot VLM references through an OpenAI-compatible API
@@ -63,7 +65,7 @@ licensed under CC BY 4.0.
 
 ## Commands
 
-There are eight commands (`train` and `predict` are described below):
+There are ten commands (`train`, `predict`, `export` and `edge` are described below):
 
 ```bash
 # Remove all local Nutrition5k data preparation, preserving baseline outputs.
@@ -290,9 +292,60 @@ Notebooks:
   trains DINOv2-L and DINOv3-L with the common recipe at 4 depths (`all`, 12, 6,
   0 of 24 blocks); `qwen.ipynb` (pod) asks Qwen3-VL-4B through llama.cpp, and
   `api.ipynb` (laptop) asks Gemini and DeepSeek, both zero-shot.
+- `notebooks/edge/experiments.ipynb` (laptop) exports the finalists and the large references and measures them
+  with AI Hub in steps: compute units, int8, other precisions and runtime, other phones.
 - `notebooks/results_general.ipynb` compares the finalists (averaged over
   their seeds): seed noise, overfitting, per-target error, cost and Pareto, and
   each recipe change against the recipe's mean over seeds.
+
+## Edge
+
+The edge phase runs on the laptop and needs one more extra (ONNX tools and the Qualcomm AI Hub client):
+
+```bash
+python3 -m pip install -e .[train,edge]
+```
+
+`export` turns a run's `best.pt` into `outputs/edge/<full|pilot>/<run>/model.onnx` and scores that file with
+onnxruntime on validation and test. It needs no account. The scores must equal the run's own (`export.json`
+keeps both; more than 0.05 points apart is an error), which checks the export and the preprocessing together:
+
+```bash
+python3 -m nutrition5k export --run outputs/mobilenet/full/v2/v2-ft_all-single-h512-224-d4-cosine-full-s0
+```
+
+The exported model takes the plate crop resized to the input size as RGB in [0, 1] (`1x3xSxS`, `plate_array` in
+`edge.py`): the ImageNet normalisation is inside the model. It returns the five targets divided by the training
+means (`output.scale` in `export.json`), so one int8 range fits the five of them; the caller multiplies.
+
+`edge` measures an exported run on a real Snapdragon phone in Qualcomm's cloud through
+[Qualcomm AI Hub](https://aihub.qualcomm.com) (free with a Qualcomm ID). Configure the API token once
+(Account > Settings > API Token on the site); `qai-hub list-devices` then shows the phone names:
+
+```bash
+qai-hub configure --api_token <token>
+python3 -m nutrition5k edge --run outputs/mobilenet/full/v2/<run> --precision int8 --unit npu --accuracy
+```
+
+One call measures one compiled variant on one device and compute unit:
+
+- `--precision`: `fp32`, `fp16` (float16 weights, LiteRT only), `int8` (weights and activations), `int8_minmax` (int8 with
+  the `min_max` range instead of AI Hub's default, which clips the predictions of large dishes), `w8a16` (int16
+  activations) and `mixed` (AI Hub's beta mixed precision: the most sensitive 10% of layers in int16), both with
+  `min_max` and only with `--runtime qnn_dlc`. Quantized variants are calibrated with `--calibration` training dishes (500).
+- `--runtime`: `tflite` (LiteRT) or `qnn_dlc` (Qualcomm AI Engine Direct).
+- `--device`: a phone name, by default `Samsung Galaxy S25 (Family)`; `--unit`: `npu`, `gpu` or `cpu`.
+- `--accuracy` also runs the validation and test dishes on the phone and writes the usual
+  `predictions[_val].csv` and `evaluation[_val].json`.
+
+Results go to `outputs/edge/<split>/<run>/<precision>-<runtime>/<device>-<unit>/`: `summary.json` (latency of 100
+inferences with random inputs, peak memory, load times, layers per compute unit, compiled size, job ids) and
+`profile.json` (AI Hub's full answer, with every layer). Job ids are kept in `<run>/jobs.json` and dataset ids in
+`outputs/edge/<split>/datasets.json`, so a compile is shared by every device and unit, images are uploaded once
+(AI Hub deletes datasets after 30 days), and a repeated call submits only what is missing. `--no-wait` returns
+after submitting; a later call without it collects the results. A failed job is reported with its link and
+forgotten, so the next call submits it again. `notebooks/edge/experiments.ipynb` runs the staged plan this way,
+and `results.load_edge` reads everything into one table.
 
 ## RunPod
 

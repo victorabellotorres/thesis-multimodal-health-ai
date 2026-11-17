@@ -21,6 +21,13 @@ train = [
 	"jinja2>=3.1",  # pandas Styler tables in results.ipynb
 	"wandb>=0.17",
 ]
+# Edge phase, on top of `train`: ONNX export checked with onnxruntime, and the Qualcomm AI Hub client.
+edge = [
+	"onnx>=1.19",
+	"onnxscript>=0.7",  # torch.onnx.export(dynamo=True)
+	"onnxruntime>=1.24",
+	"qai-hub>=0.58",  # submit_inference_job with profile=True replaced submit_profile_job in 0.56
+]
 
 [project.scripts]
 nutrition5k = "nutrition5k.cli:main"

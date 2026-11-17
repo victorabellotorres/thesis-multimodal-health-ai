@@ -48,7 +48,8 @@ class RegressionHead(nn.Module):
     def forward(self, features: Tensor) -> Tensor:
         features = self.trunk(features)
         outputs = cat([head(features) for head in self.heads], dim=1)
-        return outputs[:, self.order]
+        # Groups already in target order need no reordering, which keeps an index operation out of the exported model.
+        return outputs if self.order == sorted(self.order) else outputs[:, self.order]
 
 
 class NutritionNet(nn.Module):

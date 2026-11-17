@@ -745,6 +745,92 @@ def reference_table(final: pd.DataFrame, vlm: pd.DataFrame, split="test", data=P
     return pd.DataFrame.from_dict(rows, orient="index").sort_values("mean_pmae").round(2)
 
 
+RUNTIME_LABELS = {"tflite": "LiteRT", "qnn_dlc": "QNN", "onnx": "ONNX"}
+
+
+def load_edge(split="full", root=OUTPUTS) -> pd.DataFrame:
+    """One row per measurement of ``nutrition5k edge`` in <root>/edge/<split>/<run>/<variant>/<device>-<unit>/, after
+    one ``onnx`` row per exported run: the float model scored on the laptop with onnxruntime.
+
+    ``val_delta`` and ``test_delta`` are the mean PMAE measured on the phone minus that ``onnx`` row's (same weights
+    and dishes), so they show only what the precision and the runtime change. ``npu_pct`` is the share of layers
+    that ran on the NPU and ``cpu_pct`` the share that fell back to the CPU; ``memory_MB`` is the upper bound of the
+    peak during inference. ``variant`` is the precision and the runtime, e.g. ``int8_minmax LiteRT``.
+    """
+    rows = []
+    for export_path in sorted((root / "edge" / split).glob("*/export.json")):
+        folder, export = export_path.parent, read_json(export_path)
+        scores = {name: export["mean_pmae"][name]["onnx"] for name in ("val", "test")}
+        common = {"run": folder.name, "backbone": export["backbone"], "params_M": export["parameters"] / 1e6}
+        rows.append(common | {"precision": "fp32", "runtime": "onnx", "device": "laptop", "unit": "cpu",
+                              "model_MB": export["onnx_MB"], "val_mean_pmae": scores["val"],
+                              "test_mean_pmae": scores["test"]})
+        for summary_path in sorted(folder.glob("*/*/summary.json")):
+            summary = read_json(summary_path)
+            measured = {name: read_json(summary_path.parent / f"evaluation{suffix}.json")
+                        for name, suffix in (("val", "_val"), ("test", ""))}
+            layers = summary["layers"]
+            rows.append(common | {
+                **{name: summary[name] for name in ("precision", "runtime", "device", "unit", "latency_ms",
+                                                    "latency_median_ms", "first_load_ms", "model_MB")},
+                "memory_MB": (summary["memory_peak_MB"] or [None])[-1],
+                "npu_pct": 100 * layers.get("NPU", 0) / sum(layers.values()) if layers else None,
+                "cpu_pct": 100 * layers.get("CPU", 0) / sum(layers.values()) if layers else None,
+                **{f"{name}_mean_pmae": evaluation["mean_pmae"] for name, evaluation in measured.items() if evaluation},
+                **{f"{name}_delta": evaluation["mean_pmae"] - scores[name]
+                   for name, evaluation in measured.items() if evaluation},
+            })
+    columns = ["run", "backbone", "params_M", "precision", "runtime", "device", "unit", "latency_ms",
+               "latency_median_ms", "first_load_ms", "memory_MB", "model_MB", "npu_pct", "cpu_pct",
+               "val_mean_pmae", "val_delta", "test_mean_pmae", "test_delta"]
+    table = pd.DataFrame(rows, columns=columns)
+    table.insert(4, "variant", table["precision"] + " " + table["runtime"].map(RUNTIME_LABELS))
+    return table
+
+
+def edge_shift(before: pd.DataFrame, after: pd.DataFrame, title: str, xlabel: str) -> pd.DataFrame:
+    """Each backbone's move from ``before`` (grey) to ``after`` (blue, labelled): latency against validation PMAE."""
+    joined = before.set_index("backbone")[["latency_ms", "val_mean_pmae"]].join(
+        after.set_index("backbone")[["variant", "latency_ms", "val_mean_pmae"]], rsuffix="_after", how="inner")
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    for name, row in joined.iterrows():
+        start, end = (row["latency_ms"], row["val_mean_pmae"]), (row["latency_ms_after"], row["val_mean_pmae_after"])
+        ax.annotate("", xy=end, xytext=start, arrowprops={"arrowstyle": "->", "color": MUTED, "lw": 1})
+        ax.scatter(*start, s=36, color="#c9c9c4", zorder=3)
+        ax.scatter(*end, s=64, color=SERIES[0], edgecolor="white", linewidth=1.5, zorder=4)
+        ax.annotate(name, end, xytext=(-8, 6), textcoords="offset points", ha="right", color=INK, fontsize=9)
+    ax.set_xscale("log")
+    ax.set_xlabel(xlabel, color=MUTED)
+    ax.set_ylabel("Validation mean PMAE (%)", color=MUTED)
+    _style(ax, title)
+    plt.show()
+    return joined
+
+
+def latency_bars(table: pd.DataFrame, title: str) -> None:
+    """Grouped bars of ``table`` (rows: backbones, columns: groups such as compute units or devices), log scale."""
+    fig, ax = plt.subplots(figsize=(9, 4))
+    width = 0.8 / len(table.columns)
+    for i, (column, colour) in enumerate(zip(table.columns, SERIES)):
+        offset = (i - (len(table.columns) - 1) / 2) * width
+        ax.bar([x + offset for x in range(len(table))], table[column], width, color=colour, label=column)
+    ax.set_xticks(range(len(table)), table.index)
+    ax.set_yscale("log")
+    ax.set_ylabel("Latency (ms, log scale)", color=MUTED)
+    ax.legend(frameon=False, ncols=min(4, len(table.columns)))
+    _style(ax, title, grid="y")
+    plt.show()
+
+
+def delta_table(table: pd.DataFrame, tolerance: float):
+    """``table`` of PMAE changes, green below ``tolerance`` (keeps the accuracy), red above, blank if not measured."""
+    def colour(value):
+        if pd.isna(value):
+            return ""
+        return "background-color: #dff3e8" if value < tolerance else "background-color: #fbe3e1"
+    return table.style.format("{:+.2f}", na_rep="—").map(colour)
+
+
 def _true_calories(data: Path) -> dict:
     dataset = load_dataset(data, full=True)
     return {record.dish_id: record.total_calories for record in dataset.train + dataset.test}

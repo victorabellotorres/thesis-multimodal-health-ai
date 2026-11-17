@@ -260,9 +260,8 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
     return output
 
 
-@torch.no_grad()
-def predict_image(run: Path, image: Path) -> TargetValues:
-    """Predict one dish from its overhead image with a run's best checkpoint."""
+def load_run(run: Path) -> tuple[NutritionNet, dict]:
+    """A run's model with its best checkpoint, on the CPU in evaluation mode, and its ``config.json``."""
     config = json.loads((run / "config.json").read_text())
     model = NutritionNet(
         config["backbone"],
@@ -273,7 +272,13 @@ def predict_image(run: Path, image: Path) -> TargetValues:
         pooling=config.get("pooling"),
     )
     model.load_state_dict(torch.load(run / "best.pt", map_location="cpu"))
-    model.eval()
+    return model.eval(), config
+
+
+@torch.no_grad()
+def predict_image(run: Path, image: Path) -> TargetValues:
+    """Predict one dish from its overhead image with a run's best checkpoint."""
+    model, config = load_run(run)
     transform = _transform(model, config["image_size"])
     output = model(transform(Image.open(image).convert("RGB")).unsqueeze(0))[0]
     return tuple((output * torch.tensor(config["target_scale"])).tolist())

@@ -696,5 +696,179 @@ class VLMTest(unittest.TestCase):
         self.assertIsNone(parse_answer(None))
 
 
+class FakeHub:
+    """Stands in for the ``qai_hub`` module: records the submitted jobs and answers like AI Hub."""
+
+    __version__ = "fake"
+    QuantizeDtype = {"INT8": "int8", "INT16": "int16"}
+
+    def __init__(self) -> None:
+        self.jobs, self.datasets, self.failing = {}, {}, None  # failing: the options of the jobs that fail
+
+    def Client(self):
+        return self
+
+    def Device(self, name):
+        return name
+
+    def upload_model(self, path, name=None):
+        return SimpleNamespace(model_id="model-1")
+
+    def get_model(self, model_id):
+        return model_id
+
+    def upload_dataset(self, data, name=None):
+        self.datasets[name] = data
+        return self.get_dataset(name)
+
+    def get_dataset(self, dataset_id):
+        return SimpleNamespace(dataset_id=dataset_id, is_expired=lambda: False)
+
+    def get_job(self, job_id):
+        return self.jobs[job_id]
+
+    def _submit(self, kind, options, inputs=None, **details):
+        import numpy
+
+        job = SimpleNamespace(job_id=f"job-{len(self.jobs)}", url="https://hub/job", kind=kind, options=options, **details)
+        job.wait = lambda: SimpleNamespace(success=options != self.failing, message="no such layer")
+        job.get_target_model = lambda: SimpleNamespace(file_size=2_000_000)
+        job.download_profile = lambda: {
+            "execution_summary": {
+                "estimated_inference_time": 4000, "all_inference_times": [5000, 4000, 4200],
+                "inference_memory_peak_range": (1_000_000, 3_000_000), "first_load_time": 90_000, "warm_load_time": 30_000,
+            },
+            "execution_detail": [{"compute_unit": "NPU"}, {"compute_unit": "NPU"}, {"compute_unit": "CPU"}],
+        }
+        # Every output is 1, so each prediction equals the target scale.
+        count = len(self.datasets[inputs.dataset_id]["image"]) if inputs else 0
+        job.download_output_data = lambda: {"output_0": [numpy.ones((1, 5), numpy.float32)] * count}
+        self.jobs[job.job_id] = job
+        return job
+
+    def submit_compile_job(self, model, device, name=None, options=""):
+        return self._submit("compile", options)
+
+    def submit_quantize_job(self, model, calibration_data, weights_dtype, activations_dtype, name=None, options=""):
+        return self._submit("quantize", options, dtypes=(weights_dtype, activations_dtype), calibration=calibration_data)
+
+    def submit_inference_job(self, model, device, inputs=None, name=None, options="", profile=True):
+        return self._submit("inference", options, inputs, profile=profile)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("timm") and importlib.util.find_spec("onnxruntime"), "edge extra not installed"
+)
+class EdgeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        """A 32/8 pilot with noise images and an untrained v4s run at 64 px, scored with PyTorch."""
+        import json
+
+        import torch
+
+        from nutrition5k.models.nutrition_net import NutritionNet
+        from nutrition5k.training.regression import DishImages, _transform, splits
+
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        _make_dataset(root / "data")
+        for split in ("train", "test"):
+            for dish_id in (root / "data" / f"dish_ids/splits/depth_{split}_ids.txt").read_text().split():
+                folder = root / "data" / "imagery/realsense_overhead" / dish_id
+                folder.mkdir(parents=True)
+                Image.effect_noise((640, 480), 64).convert("RGB").save(folder / "rgb.png")
+        self.dataset = load_dataset(root / "data")
+        self.run_folder = root / "run-s0"
+        self.run_folder.mkdir()
+        self.scale = [100.0, 200.0, 10.0, 20.0, 30.0]
+        model = NutritionNet("v4s", "single", hidden=(8,), pretrained=False).eval()
+        torch.save(model.state_dict(), self.run_folder / "best.pt")
+        config = {"backbone": "v4s", "heads": "single", "hidden": [8], "image_size": 64, "dataset_mode": "pilot",
+                  "validation_fraction": 0.1, "target_scale": self.scale}
+        (self.run_folder / "config.json").write_text(json.dumps(config))
+        _, self.validation, self.test, _ = splits(self.dataset, 0.1)
+        for suffix, records in (("_val", self.validation), ("", self.test)):
+            images = DishImages(records, _transform(model, 64), self.scale)
+            with torch.no_grad():
+                outputs = torch.stack([model(images[index][0][None])[0] for index in range(len(records))])
+            predictions = {r.dish_id: tuple(row.tolist()) for r, row in zip(records, outputs * torch.tensor(self.scale))}
+            evaluation = evaluate_predictions(records, predictions)
+            (self.run_folder / f"evaluation{suffix}.json").write_text(json.dumps(evaluation))
+        self.output_root = root / "edge"
+
+    def test_export_reproduces_the_pytorch_scores(self) -> None:
+        import json
+
+        from nutrition5k.edge import plate_array, run_export
+
+        folder = run_export(self.dataset, self.run_folder, self.output_root)
+        export = json.loads((folder / "export.json").read_text())
+        self.assertEqual(export["input"]["shape"], [1, 3, 64, 64])
+        for split in ("val", "test"):
+            self.assertAlmostEqual(export["mean_pmae"][split]["onnx"], export["mean_pmae"][split]["pytorch"], places=2)
+        image = plate_array(self.test[0].image, 64)
+        self.assertEqual((image.shape, str(image.dtype)), ((1, 3, 64, 64), "float32"))
+        self.assertTrue(0 <= image.min() and image.max() <= 1)
+
+    def test_hub_chain_shares_jobs_and_collects_results(self) -> None:
+        import json
+        import sys
+
+        from nutrition5k.edge import EdgeConfig, run_edge
+
+        hub = FakeHub()
+        with patch.dict(sys.modules, {"qai_hub": hub}):
+            config = EdgeConfig("int8", "tflite", "Some Phone (Family)", "npu", accuracy=True, calibration=20)
+            output = run_edge(self.dataset, self.run_folder, config, wait=False, output_root=self.output_root)
+            self.assertFalse((output / "summary.json").exists())  # only submitted
+            kinds = [(job.kind, job.options) for job in hub.jobs.values()]
+            self.assertEqual(kinds, [
+                ("compile", "--target_runtime onnx"), ("quantize", ""), ("compile", "--target_runtime tflite"),
+                ("inference", "--compute_unit npu"), ("inference", "--compute_unit npu"), ("inference", "--compute_unit npu"),
+            ])
+            self.assertEqual(hub.jobs["job-1"].dtypes, ("int8", "int8"))
+            self.assertEqual(len(hub.datasets["nutrition5k-pilot-calibration-64-n20"]["image"]), 20)
+            self.assertEqual([job.profile for job in hub.jobs.values() if job.kind == "inference"], [True, False, False])
+
+            output = run_edge(self.dataset, self.run_folder, config, output_root=self.output_root)  # collects
+            self.assertEqual(len(hub.jobs), 6)
+            self.assertEqual(output.relative_to(self.output_root).parts[2:], ("int8-n20-tflite", "some-phone-family-npu"))
+            summary = json.loads((output / "summary.json").read_text())
+            self.assertEqual((summary["latency_ms"], summary["latency_median_ms"], summary["model_MB"]), (4.0, 4.2, 2.0))
+            self.assertEqual((summary["memory_peak_MB"], summary["layers"]), ([1.0, 3.0], {"NPU": 2, "CPU": 1}))
+            evaluation = json.loads((output / "evaluation.json").read_text())
+            self.assertEqual(evaluation["test_count"], len(self.test))
+            mass = [record.total_mass for record in self.test]  # every prediction is the scale, 100 g
+            self.assertAlmostEqual(evaluation["metrics"]["total_mass"]["mae"], sum(abs(m - 100) for m in mass) / len(mass))
+
+            # Another compute unit of the same variant reuses its three jobs and adds one profile.
+            run_edge(self.dataset, self.run_folder, EdgeConfig("int8", "tflite", "Some Phone (Family)", "cpu", calibration=20),
+                     output_root=self.output_root)
+            self.assertEqual(len(hub.jobs), 7)
+            self.assertEqual(hub.jobs["job-6"].options, "--compute_unit cpu")
+
+            # The results table: the exported float model first, then both measurements against it.
+            from nutrition5k.results import load_edge
+
+            table = load_edge("pilot", self.output_root.parent)
+            self.assertEqual(list(table["runtime"]), ["onnx", "tflite", "tflite"])
+            self.assertEqual(list(table["unit"]), ["cpu", "cpu", "npu"])
+            measured = table.iloc[2]
+            self.assertAlmostEqual(measured["npu_pct"], 200 / 3)
+            self.assertAlmostEqual(measured["val_delta"], measured["val_mean_pmae"] - table.iloc[0]["val_mean_pmae"])
+            self.assertEqual(measured["memory_MB"], 3.0)
+
+            # fp16 weights are a compile option; a failed job is reported and forgotten.
+            hub.failing = "--target_runtime tflite --quantize_weight_type float16"
+            with self.assertRaisesRegex(Nutrition5kError, "compile/fp16-tflite: no such layer"):
+                run_edge(self.dataset, self.run_folder, EdgeConfig("fp16", device="Some Phone (Family)"), output_root=self.output_root)
+            jobs = json.loads((output.parent.parent / "jobs.json").read_text())
+            self.assertNotIn("compile/fp16-tflite", jobs)
+            self.assertIn("compile/int8-n20-tflite", jobs)
+            with self.assertRaisesRegex(Nutrition5kError, "w8a16 is not available for tflite"):
+                run_edge(self.dataset, self.run_folder, EdgeConfig("w8a16"), output_root=self.output_root)
+
+
 if __name__ == "__main__":
     unittest.main()
