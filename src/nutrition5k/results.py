@@ -15,6 +15,7 @@ import pandas as pd
 from IPython.display import display
 
 from .dataset import load_dataset
+from .evaluation import TARGET_UNITS
 from .models.families import FAMILIES, FAMILY
 
 OUTPUTS = Path("outputs")
@@ -743,6 +744,34 @@ def reference_table(final: pd.DataFrame, vlm: pd.DataFrame, split="test", data=P
         rows[label] = {**{target.removeprefix("total_"): row[f"{prefix}_{target}_pmae"] for target in TARGETS},
                        "mean_pmae": row[f"{prefix}_mean_pmae"], **pd.DataFrame(errors).mean()}
     return pd.DataFrame.from_dict(rows, orient="index").sort_values("mean_pmae").round(2)
+
+
+def absolute_errors(final: pd.DataFrame, split="test", data=Path("data/nutrition5k"),
+                    baseline=OUTPUTS / "average-baseline" / "full") -> pd.DataFrame:
+    """Per-dish absolute error of each target in its own unit (g or kcal): its mean (MAE), its SD across dishes and
+    its 95th percentile, for the average baseline and each ``finalists`` row (mean over its seeds). Each column
+    header carries the target's mean true value, for scale."""
+    dataset = load_dataset(data, full=True)
+    true = pd.DataFrame([record.targets for record in dataset.train + dataset.test], columns=TARGETS,
+                        index=[record.dish_id for record in dataset.train + dataset.test])
+    file = "predictions_val.csv" if split == "val" else "predictions.csv"
+    sources = {"average baseline": [baseline]} | {
+        f"{row['backbone']} (ft_{row['unfreeze']})": sorted(Path(row["path"]).parent.glob(f"{row['run']}-s*"))
+        for _, row in final.iterrows()}
+    rows = {}
+    for label, runs in sources.items():
+        seeds = []
+        for run in runs:
+            predicted = pd.read_csv(run / file, index_col="dish_id")[list(TARGETS)]
+            truth = true.loc[predicted.index]
+            error = (predicted - truth).abs()
+            seeds.append({(f"{target.removeprefix('total_')} ({TARGET_UNITS[target]}, mean {truth[target].mean():.1f})",
+                           stat): value
+                          for target in TARGETS
+                          for stat, value in (("MAE", error[target].mean()), ("SD", error[target].std()),
+                                              ("P95", error[target].quantile(0.95)))})
+        rows[label] = pd.DataFrame(seeds).mean()
+    return pd.DataFrame.from_dict(rows, orient="index").round(1)
 
 
 RUNTIME_LABELS = {"tflite": "LiteRT", "qnn_dlc": "QNN", "onnx": "ONNX"}
