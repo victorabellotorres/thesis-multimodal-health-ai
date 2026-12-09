@@ -28,6 +28,11 @@ edge = [
 	"onnxruntime>=1.24",
 	"qai-hub>=0.58",  # submit_inference_job with profile=True replaced submit_profile_job in 0.56
 ]
+# Published models (published.py), on top of `train`: CalorieK through transformers' SigLIP, CalorieCLIP through open_clip.
+published = [
+	"transformers>=5.0",
+	"open-clip-torch>=3.0",
+]
 
 [project.scripts]
 nutrition5k = "nutrition5k.cli:main"

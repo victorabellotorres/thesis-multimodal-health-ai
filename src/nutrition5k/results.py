@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from IPython.display import display
 
@@ -746,11 +747,9 @@ def reference_table(final: pd.DataFrame, vlm: pd.DataFrame, split="test", data=P
     return pd.DataFrame.from_dict(rows, orient="index").sort_values("mean_pmae").round(2)
 
 
-def absolute_errors(final: pd.DataFrame, split="test", data=Path("data/nutrition5k"),
-                    baseline=OUTPUTS / "average-baseline" / "full") -> pd.DataFrame:
-    """Per-dish absolute error of each target in its own unit (g or kcal): its mean (MAE), its SD across dishes and
-    its 95th percentile, for the average baseline and each ``finalists`` row (mean over its seeds). Each column
-    header carries the target's mean true value, for scale."""
+def _dish_errors(final: pd.DataFrame, split: str, data: Path, baseline: Path):
+    """|prediction − truth| per dish and target, one frame per seed, for the average baseline and each ``finalists``
+    row; also the true targets and the scan group of every dish."""
     dataset = load_dataset(data, full=True)
     true = pd.DataFrame([record.targets for record in dataset.train + dataset.test], columns=TARGETS,
                         index=[record.dish_id for record in dataset.train + dataset.test])
@@ -758,20 +757,138 @@ def absolute_errors(final: pd.DataFrame, split="test", data=Path("data/nutrition
     sources = {"average baseline": [baseline]} | {
         f"{row['backbone']} (ft_{row['unfreeze']})": sorted(Path(row["path"]).parent.glob(f"{row['run']}-s*"))
         for _, row in final.iterrows()}
-    rows = {}
+    errors = {}
     for label, runs in sources.items():
-        seeds = []
-        for run in runs:
-            predicted = pd.read_csv(run / file, index_col="dish_id")[list(TARGETS)]
-            truth = true.loc[predicted.index]
-            error = (predicted - truth).abs()
-            seeds.append({(f"{target.removeprefix('total_')} ({TARGET_UNITS[target]}, mean {truth[target].mean():.1f})",
-                           stat): value
-                          for target in TARGETS
-                          for stat, value in (("MAE", error[target].mean()), ("SD", error[target].std()),
-                                              ("P95", error[target].quantile(0.95)))})
-        rows[label] = pd.DataFrame(seeds).mean()
+        predictions = [pd.read_csv(run / file, index_col="dish_id")[list(TARGETS)] for run in runs]
+        errors[label] = [(predicted - true.loc[predicted.index]).abs() for predicted in predictions]
+    return errors, true, dataset.groups
+
+
+def _target_label(target: str, truth: pd.Series) -> str:
+    return f"{target.removeprefix('total_')} ({TARGET_UNITS[target]}, mean {truth.mean():.1f})"
+
+
+def absolute_errors(final: pd.DataFrame, split="test", data=Path("data/nutrition5k"),
+                    baseline=OUTPUTS / "average-baseline" / "full") -> pd.DataFrame:
+    """Per-dish absolute error of each target in its own unit (g or kcal): its mean (MAE), median, SD across dishes
+    and 95th percentile, and the % of dishes whose error is below 20 % of their true value, for the average baseline
+    and each ``finalists`` row (mean over its seeds). Each column header carries the target's mean true value, for
+    scale."""
+    errors, true, _ = _dish_errors(final, split, data, baseline)
+    rows = {}
+    for label, seeds in errors.items():
+        rows[label] = pd.DataFrame([{(_target_label(target, truth), stat): value
+                                     for target in TARGETS
+                                     for truth in [true.loc[error.index, target]]
+                                     for stat, value in (("MAE", error[target].mean()),
+                                                         ("mediana", error[target].median()),
+                                                         ("SD", error[target].std()),
+                                                         ("P95", error[target].quantile(0.95)),
+                                                         ("% < 20 %", (error[target] < 0.2 * truth).mean() * 100))}
+                                    for error in seeds]).mean()
     return pd.DataFrame.from_dict(rows, orient="index").round(1)
+
+
+def _bootstrap(values: pd.DataFrame, groups, resamples=10_000, seed=0) -> pd.DataFrame:
+    """95 % percentile interval (rows ``low``, ``high``) of the mean of each column of ``values``, one row per dish.
+    Whole scan groups are resampled, not dishes: the incremental scans of one plate are not independent, so
+    resampling dishes would give too narrow an interval."""
+    codes, names = pd.factorize(values.index.map(groups))
+    draws = np.random.default_rng(seed).integers(0, len(names), size=(resamples, len(names)))
+    dishes = np.bincount(codes)[draws].sum(axis=1)
+    return pd.DataFrame({column: np.quantile(np.bincount(codes, weights=values[column].to_numpy())[draws].sum(axis=1)
+                                             / dishes, [0.025, 0.975]) for column in values}, index=["low", "high"])
+
+
+def mean_error_ci(final: pd.DataFrame, split="test", data=Path("data/nutrition5k"),
+                  baseline=OUTPUTS / "average-baseline" / "full", resamples=10_000, seed=0) -> pd.DataFrame:
+    """MAE of each target with a 95 % bootstrap interval over whole scan groups (percentile ``low`` and ``high``),
+    for the average baseline and each ``finalists`` row. Each dish's error is first averaged over the seeds, so the
+    MAE is the one of ``absolute_errors``."""
+    errors, true, groups = _dish_errors(final, split, data, baseline)
+    rows = {}
+    for label, seeds in errors.items():
+        error = pd.concat(seeds).groupby(level=0).mean()
+        interval = _bootstrap(error, groups, resamples, seed)
+        rows[label] = {(_target_label(target, true.loc[error.index, target]), stat): value for target in TARGETS
+                       for stat, value in (("MAE", error[target].mean()), *interval[target].items())}
+    return pd.DataFrame.from_dict(rows, orient="index")
+
+
+def paired_error_ci(final: pd.DataFrame, pairs: list[tuple[str, str]], split="test", data=Path("data/nutrition5k"),
+                    baseline=OUTPUTS / "average-baseline" / "full", resamples=10_000, seed=0) -> pd.DataFrame:
+    """Mean per-dish difference of absolute error, first − second, for each pair of ``finalists`` labels, with its
+    95 % bootstrap interval over whole scan groups. Both models are scored on the same dishes, so the difference is
+    paired: above 0 the first model errs more. Each dish's error is first averaged over the seeds."""
+    errors, true, groups = _dish_errors(final, split, data, baseline)
+    error = {label: pd.concat(seeds).groupby(level=0).mean() for label, seeds in errors.items()}
+    rows = {}
+    for first, second in pairs:
+        difference = error[first] - error[second].loc[error[first].index]
+        interval = _bootstrap(difference, groups, resamples, seed)
+        rows[f"{first} − {second}"] = {(_target_label(target, true.loc[difference.index, target]), stat): value
+                                       for target in TARGETS for stat, value in
+                                       (("difference", difference[target].mean()), *interval[target].items())}
+    return pd.DataFrame.from_dict(rows, orient="index")
+
+
+def error_intervals(ci: pd.DataFrame, names: dict[str, str],
+                    title="Mean absolute error per dish with its 95 % interval (test)", zero=False) -> None:
+    """The MAE (dot) and its 95 % interval (bar) from ``mean_error_ci``: one panel per target, in its own unit, and
+    one row per model in ``names`` (row label → name to show). The x axis starts at 0, so the width of the interval
+    reads against the size of the error. With ``zero``, for the differences of ``paired_error_ci``, the axis also
+    shows negative values and a dashed line marks 0."""
+    targets = ci.columns.unique(level=0)
+    fig, axes = plt.subplots(len(targets), 1, figsize=(8, 1.25 * len(names) * len(targets) / 2 + 1))
+    for ax, target in zip(axes, targets):
+        for y, (color, (label, name)) in enumerate(zip(SERIES, names.items())):
+            color = MUTED if zero else color  # a pair is not a model, so it does not take a model's colour
+            mae, low, high = ci.loc[label, target]
+            ax.errorbar(mae, y, xerr=[[mae - low], [high - mae]], fmt="o", color=color, markersize=8, capsize=4,
+                        linewidth=2)
+            sign = "+" if zero else ""
+            ax.annotate(f"{mae:{sign}.1f} [{low:{sign}.1f}, {high:{sign}.1f}]", (high, y), xytext=(8, 0),
+                        textcoords="offset points", va="center", color=INK, fontsize=8)
+        ax.set_yticks(range(len(names)), names.values())
+        ax.set_ylim(len(names) - 0.5, -0.5)
+        low = min(ci.loc[list(names), (target, "low")].min(), 0)
+        high = max(ci.loc[list(names), (target, "high")].max(), 0)
+        ax.set_xlim(low - 0.15 * (high - low) if zero else 0, high + 0.3 * (high - low))
+        if zero:
+            ax.axvline(0, color=MUTED, linewidth=1, linestyle="--")
+        _style(ax, target, grid="x")
+    fig.suptitle(title, x=0.01, ha="left", color=INK)
+    plt.tight_layout()
+    plt.show()
+
+
+def error_spread(final: pd.DataFrame, names: dict[str, str], split="test", data=Path("data/nutrition5k"),
+                 baseline=OUTPUTS / "average-baseline" / "full",
+                 title="Absolute error of every dish (dots; mean over seeds)") -> None:
+    """Every dish's absolute error (one dot per dish, jittered) with its median, mean (MAE) and 95th percentile: one
+    panel per target and one row per model in ``names`` (``finalists`` label → name to show)."""
+    errors, true, _ = _dish_errors(final, split, data, baseline)
+    error = {label: pd.concat(errors[label]).groupby(level=0).mean() for label in names}
+    marks = (("median", pd.Series.median, {"marker": "o", "markerfacecolor": "white", "markersize": 9}),
+             ("mean (MAE)", pd.Series.mean, {"marker": "D", "markersize": 9}),
+             ("P95", lambda values: values.quantile(0.95), {"marker": "|", "markersize": 16}))
+    rng = np.random.default_rng(0)
+    fig, axes = plt.subplots(len(TARGETS), 1, figsize=(9, 1.25 * len(names) * len(TARGETS) / 2 + 1.2))
+    for ax, target in zip(axes, TARGETS):
+        for y, (color, (label, name)) in enumerate(zip(SERIES, names.items())):
+            values = error[label][target]
+            ax.scatter(values, y + rng.uniform(-0.28, 0.28, len(values)), s=7, color=color, alpha=0.3, linewidths=0)
+            for mark, statistic, style in marks:
+                ax.plot(statistic(values), y, linestyle="none", color=INK, markeredgewidth=2,
+                        label=mark if y == 0 else None, **style)
+        ax.set_yticks(range(len(names)), names.values())
+        ax.set_ylim(len(names) - 0.5, -0.5)
+        ax.set_xlim(left=0)
+        _style(ax, _target_label(target, true.loc[error[label].index, target]), grid="x")
+    fig.suptitle(title, x=0.01, ha="left", color=INK)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper right", ncol=3, frameon=False, fontsize=8)
+    plt.tight_layout()
+    plt.show()
 
 
 RUNTIME_LABELS = {"tflite": "LiteRT", "qnn_dlc": "QNN", "onnx": "ONNX"}
@@ -964,3 +1081,147 @@ def _style(ax, title, grid="both") -> None:
     ax.grid(axis=grid, color="#e6e6e3", linewidth=0.8)
     ax.set_axisbelow(True)
     plt.tight_layout()
+
+
+# Training-only extras (training/extras.py, 2026-11-26): each variant against the same winner without it.
+EXTRAS_MODELS = {  # model → (family of its recipe runs, run name without split and seed), in the order of WINNERS
+    "v2": ("mobilenet", "v2-ft_all-single-h512-224-d4-cosine"),
+    "dinov2_s": ("plain_vit", "dinov2_s-ft_6-single-h512-224-cls+mean-d4-cosine"),
+    "dinov2_l": ("plain_vit", "dinov2_l-ft_6-single-h512-224-cls+mean-d4-cosine"),
+}
+EXTRAS_NAMES = {"v2": "MobileNetV2", "dinov2_s": "DINOv2-S", "dinov2_l": "DINOv2-L"}
+
+
+def variant_runs(split="full", root=OUTPUTS) -> pd.DataFrame:
+    """One row per finished run of the three winners: the recipe ("receta") and every extras variant (fold runs of
+    the out-of-fold teacher left out), with validation and test mean PMAE and the validation PMAE per target."""
+    rows = []
+    for model, (family, base) in EXTRAS_MODELS.items():
+        folders = [("receta", folder) for folder in (root / family / split / model).glob(f"{base}-{split}-s*")]
+        folders += [(folder.name[len(base) + 1:folder.name.rindex(f"-{split}-s")], folder)
+                    for folder in (root / "training_extras" / split / model).glob(f"{base}-*-{split}-s*")
+                    if "-fold" not in folder.name]
+        for variant, folder in folders:
+            if not (folder / "evaluation.json").is_file():
+                continue
+            val, test = read_json(folder / "evaluation_val.json"), read_json(folder / "evaluation.json")
+            rows.append({"model": model, "variant": variant, "seed": int(folder.name.rsplit("-s", 1)[1]),
+                         "val": val["mean_pmae"], "test": test["mean_pmae"],
+                         **{target.removeprefix("total_"): val["metrics"][target]["pmae"] for target in TARGETS}})
+    return pd.DataFrame(rows)
+
+
+def variant_screen(runs: pd.DataFrame, threshold=0.73) -> pd.DataFrame:
+    """Seed 0: each variant's validation mean PMAE against the recipe's. Δ > 0 means the variant is better; it
+    passes the screen when Δ > ``threshold``."""
+    seed0 = runs[runs["seed"] == 0].set_index(["model", "variant"])
+    rows = []
+    for (model, variant), row in seed0.iterrows():
+        if variant == "receta" or (model, "receta") not in seed0.index:
+            continue
+        recipe = seed0.loc[(model, "receta")]
+        rows.append({"model": model, "variant": variant, "val_receta": recipe["val"], "val_variante": row["val"],
+                     "delta": recipe["val"] - row["val"], "pasa": recipe["val"] - row["val"] > threshold,
+                     **{f"delta_{target}": recipe[target] - row[target]
+                        for target in ("mass", "calories", "fat", "carb", "protein")},
+                     "test_variante": row["test"]})
+    return pd.DataFrame(rows)
+
+
+def variant_seeds(runs: pd.DataFrame) -> pd.DataFrame:
+    """Mean and SD over seeds of every (model, variant) with 3 seeds, and Δ against the recipe's 3-seed mean."""
+    grouped = runs.groupby(["model", "variant"])
+    table = grouped[["val", "test"]].agg(["mean", "std"])
+    table.columns = [f"{split}_{stat}" for split, stat in table.columns]
+    table["seeds"] = grouped.size()
+    table = table[table["seeds"] == 3].reset_index()
+    recipe = table[table["variant"] == "receta"].set_index("model")["val_mean"]
+    table["delta"] = table["model"].map(recipe) - table["val_mean"]
+    return table
+
+
+def variant_chart(screen: pd.DataFrame, title: str, threshold=0.73) -> None:
+    """Δ of validation mean PMAE of each variant (seed 0), one row per model and variant, coloured by model."""
+    table = screen.iloc[::-1]
+    colours = {model: SERIES[index] for index, model in enumerate(EXTRAS_MODELS)}
+    labels = [f"{EXTRAS_NAMES[model]} · {variant}" for model, variant in zip(table["model"], table["variant"])]
+    fig, ax = plt.subplots(figsize=(7, 0.45 * len(table) + 1.2))
+    ax.scatter(table["delta"], range(len(table)), color=[colours[model] for model in table["model"]], s=60, zorder=3)
+    for position, delta in enumerate(table["delta"]):
+        ax.annotate(f"{delta:+.2f}", (delta, position), xytext=(8, 0), textcoords="offset points", va="center",
+                    color=INK, fontsize=9)
+    ax.axvline(0, color=MUTED, linewidth=1)
+    ax.axvline(threshold, color=MUTED, linewidth=1, linestyle="--")
+    ax.set_yticks(range(len(table)), labels, color=INK)
+    low, high = min(table["delta"].min(), -threshold), max(table["delta"].max(), threshold)
+    ax.set_xlim(low - 0.25 * (high - low), high + 0.35 * (high - low))
+    ax.set_xlabel("Δ validation mean PMAE vs the recipe (points; > 0 is better, dashed: 0.73)", color=MUTED)
+    ax.set_title(title, color=INK, loc="left")
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.grid(axis="x", color="#e6e5e1", linewidth=0.8, zorder=0)
+    fig.tight_layout()
+    plt.show()
+
+
+# --- Unified dataset (unified.py): Nutrition5k alone against Nutrition5k + OmniFood8K ------------------------------
+
+UNIFIED_SETS = {"n5k_validation": "Nutrition5k val", "n5k_test": "Nutrition5k test", "omni_validation": "OmniFood8K val",
+                "omni_test": "OmniFood8K test", "nvreal_test": "NV-Real", "nvreal_validation": "NV-Real val"}
+
+
+def unified_results(models: dict[str, dict[str, str]], root=OUTPUTS, split="full") -> pd.DataFrame:
+    """Mean PMAE (mean over the seeds found) of each model trained on each data, on every evaluation set.
+
+    ``models``: model name → {training data label → glob of its run directories under ``root``}. The Nutrition5k
+    scores come from each run's own ``evaluation_val.json`` / ``evaluation.json``; the external ones from
+    ``outputs/unified/<split>/external/<family>/<run>/`` (``unified-eval``). One row per (model, data), with the
+    number of seeds per set.
+    """
+    rows = []
+    for model, data in models.items():
+        for label, pattern in data.items():
+            runs = sorted(run for run in root.glob(pattern) if (run / "evaluation.json").is_file())
+            row = {"model": model, "data": label, "seeds": len(runs)}
+            for key in UNIFIED_SETS:
+                files = [(run / "evaluation_val.json" if key == "n5k_validation" else run / "evaluation.json")
+                         if key.startswith("n5k") else
+                         root / "unified" / split / "external" / run.parents[2].name / run.name / f"evaluation_{key}.json"
+                         for run in runs]
+                values = [read_json(path)["mean_pmae"] for path in files if path.is_file()]
+                row[key] = np.mean(values) if values else np.nan
+                row[f"{key}_n"] = len(values)
+            rows.append(row)
+    return pd.DataFrame(rows).set_index(["model", "data"])
+
+
+def unified_chart(table: pd.DataFrame, title="Mean PMAE by training data (mean over seeds)") -> None:
+    """One panel per evaluation set: a dot per model and training data. The colour is the model; the marker is the
+    training data (filled: Nutrition5k + OmniFood8K, hollow: Nutrition5k alone)."""
+    models = list(dict.fromkeys(table.index.get_level_values("model")))
+    datas = list(dict.fromkeys(table.index.get_level_values("data")))
+    sets = [key for key in UNIFIED_SETS if table[key].notna().any()]
+    fig, axes = plt.subplots(1, len(sets), figsize=(2.6 * len(sets) + 1, 0.55 * len(models) * len(datas) + 1.2),
+                             sharey=True)
+    axes = np.atleast_1d(axes)
+    labels = [f"{model} · {data}" for model in models for data in datas]
+    for ax, key in zip(axes, sets):
+        for y, label in enumerate(labels):
+            model, data = label.split(" · ", 1)
+            value = table.loc[(model, data), key] if (model, data) in table.index else np.nan
+            if np.isnan(value):
+                continue
+            color = SERIES[models.index(model)]
+            filled = datas.index(data) > 0
+            ax.plot(value, y, "o", markersize=8, color=color, markerfacecolor=color if filled else "white",
+                    markeredgewidth=2)
+            ax.annotate(f"{value:.1f}", (value, y), xytext=(7, 0), textcoords="offset points", va="center",
+                        color=INK, fontsize=8)
+        ax.set_yticks(range(len(labels)), labels)
+        ax.set_ylim(len(labels) - 0.5, -0.5)
+        high = np.nanmax(table[key].to_numpy())
+        ax.set_xlim(0, high * 1.3)
+        _style(ax, UNIFIED_SETS[key], grid="x")
+    fig.suptitle(title, x=0.01, ha="left", color=INK)
+    plt.tight_layout()
+    plt.show()

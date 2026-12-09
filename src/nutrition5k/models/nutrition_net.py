@@ -80,7 +80,8 @@ class NutritionNet(nn.Module):
             raise ValueError(f"{backbone} has no CLS token; pooling applies to plain ViTs only")
         self.pooling = pooling
         features = self.backbone.head_hidden_size  # pooled output size, after conv_head
-        self.head = RegressionHead(features * (2 if pooling == "cls+mean" else 1), heads, hidden, head_width)
+        self.feature_size = features * (2 if pooling == "cls+mean" else 1)  # what the head receives
+        self.head = RegressionHead(self.feature_size, heads, hidden, head_width)
 
     def features(self, images: Tensor) -> Tensor:
         """The pooled backbone output that the head receives."""
@@ -90,6 +91,23 @@ class NutritionNet(nn.Module):
 
     def forward(self, images: Tensor) -> Tensor:
         return self.head(self.features(images))
+
+    def forward_parts(self, images: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Outputs, pooled features and spatial map from one pass, for the training-only extras.
+
+        The map is the last feature map of a CNN (N, C, H, W), or the patch tokens of a plain ViT reshaped to a
+        square grid, without the CLS and register tokens. ``forward`` stays the path that is exported.
+        """
+        tokens = self.backbone.forward_features(images)
+        if tokens.ndim == 4:  # CNN: the pooled features are timm's own head on the map
+            pooled = self.backbone.forward_head(tokens)
+            return self.head(pooled), pooled, tokens
+        prefix = self.backbone.num_prefix_tokens
+        pooled = pool_tokens(tokens, prefix, self.pooling) if self.pooling else self.backbone.forward_head(tokens)
+        patches = tokens[:, prefix:]
+        side = int(patches.shape[1] ** 0.5)
+        spatial = patches.transpose(1, 2).reshape(len(images), patches.shape[2], side, side)
+        return self.head(pooled), pooled, spatial
 
     def freeze_backbone(self, unfreeze: int | None) -> None:
         """Train only the last ``unfreeze`` backbone stages and the layers after them.

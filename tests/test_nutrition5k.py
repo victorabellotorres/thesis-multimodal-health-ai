@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import tempfile
@@ -695,6 +696,17 @@ class VLMTest(unittest.TestCase):
         self.assertIsNone(parse_answer(answer.replace("210", '"about 200"')))
         self.assertIsNone(parse_answer(None))
 
+    def test_plate_jpeg_crops_frames_and_keeps_square_images(self) -> None:
+        from nutrition5k.vlm import plate_jpeg
+
+        with tempfile.TemporaryDirectory() as folder:
+            frame, square = Path(folder) / "frame.png", Path(folder) / "square.jpg"
+            Image.new("RGB", (640, 480), "red").save(frame)
+            Image.new("RGB", (448, 448), "blue").save(square)
+            for path, size in ((frame, 448), (square, 448), (square, 224)):
+                with Image.open(io.BytesIO(base64.b64decode(plate_jpeg(path, size)))) as image:
+                    self.assertEqual(image.size, (size, size))
+
 
 class FakeHub:
     """Stands in for the ``qai_hub`` module: records the submitted jobs and answers like AI Hub."""
@@ -890,3 +902,266 @@ class EdgeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(importlib.util.find_spec("timm"), "training extra not installed")
+class TrainingExtrasTest(unittest.TestCase):
+    def test_height_grid_turns_like_the_image(self) -> None:
+        import numpy as np
+        import torch
+
+        from nutrition5k.training.extras import dihedral_grid
+        from nutrition5k.training.regression import dihedral
+
+        grid = np.arange(16, dtype=np.uint8).reshape(4, 4) * 10
+        for variant in range(8):
+            expected = np.asarray(dihedral(Image.fromarray(grid), variant))
+            turned = dihedral_grid(torch.tensor(grid[None]), torch.tensor([variant]))[0].numpy()
+            np.testing.assert_array_equal(turned, expected, err_msg=f"variant {variant}")
+
+    def test_height_grid_measures_height_above_the_table_and_masks_holes(self) -> None:
+        import numpy as np
+
+        from nutrition5k.training.extras import height_grid
+
+        depth = np.full((480, 640), 0.40, dtype=np.float32)
+        depth[0:64, 146:146 + 64] = 0.35  # first cell of the 7 × 7 grid over the crop: 5 cm of food
+        depth[64:128, 146:146 + 64] = 0  # second row, first cell: no depth
+        heights, valid = height_grid(depth, 7)
+        self.assertAlmostEqual(float(heights[0, 0]), 5.0, places=3)
+        self.assertFalse(valid[1, 0])
+        self.assertTrue(valid[0, 1])
+        self.assertAlmostEqual(float(heights[3, 3]), 0.0, places=5)
+
+    def test_default_runs_keep_their_names_and_extras_add_suffixes(self) -> None:
+        from nutrition5k.training.regression import TrainConfig
+
+        recipe = TrainConfig(backbone="v2", augment="d4", schedule="cosine", seed=0)
+        self.assertEqual(recipe.run_name("full"), "v2-ft_all-single-h512-224-d4-cosine-full-s0")
+        self.assertFalse(recipe.uses_extras)
+        cases = {
+            "-kdfeat": dict(distill="features", teacher="run"),
+            "-kdfeat0.5": dict(distill="features", teacher="run", distill_weight=0.5),
+            "-kdoof": dict(distill="oof", teacher="oof.csv"),
+            "-ing": dict(ingredient_weight=1.0),
+            "-depth": dict(depth_weight=1.0),
+            "-ing-depth": dict(ingredient_weight=1.0, depth_weight=1.0),
+            "-fold2of5": dict(fold=2),
+        }
+        for suffix, changes in cases.items():
+            config = TrainConfig(backbone="v2", augment="d4", schedule="cosine", **changes)
+            self.assertEqual(config.run_name("full"), f"v2-ft_all-single-h512-224-d4-cosine{suffix}-full-s0")
+            self.assertTrue(config.uses_extras)
+
+    def test_forward_parts_matches_forward_for_a_cnn_and_a_vit(self) -> None:
+        import torch
+
+        from nutrition5k.models.nutrition_net import NutritionNet
+
+        for backbone, pooling, size, shape in (("v2", None, 64, (2, 1280, 2, 2)),
+                                               ("dinov2_s", "cls+mean", 224, (2, 384, 16, 16))):
+            model = NutritionNet(backbone, pooling=pooling, pretrained=False).eval()
+            images = torch.rand(2, 3, size, size)
+            with torch.no_grad():
+                outputs, pooled, spatial = model.forward_parts(images)
+                self.assertTrue(torch.allclose(outputs, model(images), atol=1e-5))
+                self.assertTrue(torch.allclose(pooled, model.features(images), atol=1e-5))
+            self.assertEqual(pooled.shape, (2, model.feature_size))
+            self.assertEqual(tuple(spatial.shape), shape)
+
+    def test_folds_split_the_train_dishes_by_scan_group(self) -> None:
+        from nutrition5k.training.extras import fold_split
+
+        records = [DishRecord(f"dish_{index}", 1, 1, 1, 1, 1) for index in range(50)]
+        groups = {f"dish_{index}": f"group_{index // 3}" for index in range(50)}
+        held = [fold_split(records, 5, fold, groups)[1] for fold in range(5)]
+        ids = [record.dish_id for fold in held for record in fold]
+        self.assertEqual(sorted(ids), sorted(record.dish_id for record in records))
+        for fold in held:
+            fold_groups = {groups[record.dish_id] for record in fold}
+            other = {groups[record.dish_id] for other in held if other is not fold for record in other}
+            self.assertFalse(fold_groups & other)
+        train, left_out = fold_split(records, 5, 0, groups)
+        self.assertEqual(len(train) + len(left_out), len(records))
+
+
+class UnifiedTest(unittest.TestCase):
+    def test_square_images_are_not_cropped_again_and_frames_are(self) -> None:
+        from nutrition5k.training.regression import crop_plate
+
+        self.assertEqual(crop_plate(Image.new("RGB", (480, 480))).size, (480, 480))
+        self.assertEqual(crop_plate(Image.new("RGB", (640, 480))).size, (448, 448))
+
+    def test_fixed_validation_is_used_as_given(self) -> None:
+        from nutrition5k.dataset import Dataset
+        from nutrition5k.training.regression import splits
+
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "a.png"
+            Image.new("RGB", (448, 448)).save(image)
+            train = tuple(DishRecord(f"omni_{i}", 1, 1, 1, 1, 1, image=image) for i in range(20))
+            validation = (DishRecord("dish_1", 1, 1, 1, 1, 1, image=image),)
+            dataset = Dataset(Path(temporary), "pilot", train, (), validation=validation)
+            kept_train, kept_validation, _, _ = splits(dataset, 0.1)
+            self.assertEqual(kept_train, train)
+            self.assertEqual(kept_validation, validation)
+
+    def test_records_with_views_draw_one_and_others_use_their_image(self) -> None:
+        from nutrition5k.training.regression import record_image
+
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = []
+            for index, size in enumerate((10, 20, 30)):
+                paths.append(Path(temporary) / f"{index}.png")
+                Image.new("RGB", (size, size)).save(paths[-1])
+            plain = DishRecord("dish_1", 1, 1, 1, 1, 1, image=paths[0])
+            self.assertEqual(record_image(plain).size, (10, 10))
+            viewed = DishRecord("omni_1", 1, 1, 1, 1, 1, image=paths[1], views=(paths[1], paths[2]))
+            sizes = {record_image(viewed).size for _ in range(40)}
+            self.assertEqual(sizes, {(20, 20), (30, 30)})
+
+    def test_omni_split_converts_kilojoules_and_reorders_the_targets(self) -> None:
+        from nutrition5k.unified import _omni_split
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "train.txt"
+            path.write_text("2\t106.8\t418.4\t10.0\t15.0\t6.0\n")
+            mass, kcal, fat, carb, protein = _omni_split(path)["2"]
+            self.assertEqual((mass, fat, carb, protein), (106.8, 15.0, 6.0, 10.0))
+            self.assertAlmostEqual(kcal, 100.0)
+
+    def test_nvreal_train_photos_repeat_in_train_and_validation_stays_out(self) -> None:
+        from nutrition5k.unified import NVREAL_REPEAT, load_external, load_unified
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            header = "source,sample_id,split,group,image,views,total_mass,total_calories,total_fat,total_carb,total_protein"
+            rows = ["nutrition5k,dish_1,train,g1,a.png,,1,1,1,1,1", "nutrition5k,dish_2,validation,g2,b.png,,1,1,1,1,1",
+                    "omni,omni_1,train,r1,c.jpg,,1,1,1,1,1",
+                    "nvreal,nvreal_dish_1_a,test,nvreal_dish_1,d.jpg,,1,1,1,1,1",
+                    "nvreal,nvreal_dish_2_b,test,nvreal_dish_2,e.jpg,,1,1,1,1,1"]
+            (root / "manifest.csv").write_text("\n".join([header, *rows]) + "\n")
+            (root / "nvreal_split.csv").write_text("file_name,category\ndish_1_a.jpg,Train\ndish_2_b.jpg,Val\n")
+            plain = load_unified(root)
+            mixed = load_unified(root, nvreal=True)
+            self.assertEqual([r.dish_id for r in plain.train], ["dish_1", "omni_1"])
+            self.assertEqual([r.dish_id for r in mixed.train], ["dish_1", "omni_1", *["nvreal_dish_1_a"] * NVREAL_REPEAT])
+            self.assertEqual([r.dish_id for r in load_external("nvreal_validation", root)], ["nvreal_dish_2_b"])
+            self.assertEqual(len(load_external("nvreal_test", root)), 2)
+
+
+@unittest.skipUnless(importlib.util.find_spec("timm"), "training extra not installed")
+class FederatedTests(unittest.TestCase):
+    def test_lora_starts_as_the_base_layer_and_folds_into_it(self) -> None:
+        import torch
+
+        from nutrition5k.federated import LoRA
+
+        torch.manual_seed(0)
+        for base, x in ((torch.nn.Linear(6, 4), torch.randn(3, 6)),
+                        (torch.nn.Conv2d(6, 4, 1), torch.randn(3, 6, 5, 5))):
+            lora = LoRA(base, rank=2, alpha=2)
+            self.assertTrue(torch.allclose(lora(x), base(x)))
+            torch.nn.init.normal_(lora.lora_b)
+            self.assertFalse(torch.allclose(lora(x), base(x)))
+            self.assertTrue(torch.allclose(lora(x), lora.merged()(x), atol=1e-5))
+            self.assertFalse(base.weight.requires_grad)
+
+    def test_lora_refuses_strided_or_grouped_convolutions(self) -> None:
+        import torch
+
+        from nutrition5k.federated import LoRA
+
+        for conv in (torch.nn.Conv2d(4, 4, 3), torch.nn.Conv2d(4, 4, 1, groups=2), torch.nn.Conv2d(4, 4, 1, stride=2)):
+            with self.assertRaises(ValueError):
+                LoRA(conv)
+
+    def test_users_get_whole_dishes(self) -> None:
+        import torch
+
+        from nutrition5k.federated import Part, users
+
+        groups = [f"dish_{i // 3}" for i in range(30)]  # 10 dishes, 3 photos each
+        part = Part([f"p{i}" for i in range(30)], torch.zeros(30, 2, dtype=torch.long), torch.zeros(30, 5), groups)
+        dealt = users(part, 4)
+        self.assertEqual(sorted(i for u in dealt for i in u.ids), sorted(part.ids))
+        owners = [{g for g in u.groups} for u in dealt]
+        self.assertTrue(all(not (a & b) for i, a in enumerate(owners) for b in owners[i + 1:]))
+        self.assertEqual(sorted(len(o) for o in owners), [2, 2, 3, 3])
+
+    def test_batch_images_without_training_is_the_normalised_first_view(self) -> None:
+        import torch
+
+        from nutrition5k.federated import MEAN, STD, batch_images
+
+        images = torch.randint(0, 256, (3, 3, 8, 8), dtype=torch.uint8)
+        rows = torch.tensor([[2, 2], [0, 1]])
+        expected = (images[[2, 0]].float() / 255 - MEAN) / STD
+        self.assertTrue(torch.allclose(batch_images(images, rows, train=False), expected))
+        self.assertEqual(batch_images(images, rows, train=True).shape, (2, 3, 8, 8))
+
+    def test_server_updates(self) -> None:
+        import torch
+
+        from nutrition5k.federated import Client, FedConfig, quantize, server_update
+
+        torch.manual_seed(0)
+        deltas = [{"w": torch.randn(4, 3)} for _ in range(3)]
+        weights = [10.0, 20.0, 30.0]
+        clients = [Client(f"c{i}", None, 1) for i in range(3)]
+        for client in clients:
+            client.steps = 5
+        mean = sum(w / 60 * d["w"] for d, w in zip(deltas, weights))
+        step = lambda method, server=None, **kw: server_update(FedConfig(method=method, **kw), deltas, weights, clients,
+                                                                {} if server is None else server)["w"]
+        self.assertTrue(torch.allclose(step("fedavg"), mean))
+        self.assertTrue(torch.allclose(step("fednova"), mean))  # equal local steps: FedNova is FedAvg
+        server = {}
+        step("fedavgm", server, server_lr=0.1)
+        self.assertTrue(torch.allclose(step("fedavgm", server, server_lr=0.1), 0.1 * 1.9 * mean))
+        norms = [float(d["w"].norm()) for d in deltas]
+        clip = sorted(norms)[1]
+        clipped = sum(d["w"] * min(1, clip / n) for d, n in zip(deltas, norms)) / 3  # equal weights
+        self.assertTrue(torch.allclose(step("dp", noise=0.0), clipped, atol=1e-6))
+        x = torch.randn(100)
+        self.assertLessEqual(float((quantize(x, 8) - x).abs().max()), float(x.abs().max()) / 254 + 1e-7)
+
+
+class MemoriaTest(unittest.TestCase):
+    def test_error_sources_attributes_the_error_to_the_dish_when_every_model_agrees(self) -> None:
+        import pandas as pd
+
+        from nutrition5k.memoria import error_sources
+        from nutrition5k.results import TARGETS
+
+        true = pd.DataFrame({target: [100.0, 200.0, 300.0] for target in TARGETS}, index=["a", "b", "c"])
+        wrong = true + pd.DataFrame({target: [0.0, 10.0, 60.0] for target in TARGETS}, index=true.index)
+        shares = error_sources({"small": [wrong, wrong], "large": [wrong, wrong]}, true)
+
+        self.assertAlmostEqual(shares.loc["masa", "plato"], 100.0)
+        self.assertAlmostEqual(shares.loc["masa", ["plato × modelo", "semilla", "modelo"]].sum(), 0.0)
+
+    def test_useful_levels_counts_the_steps_under_the_central_values(self) -> None:
+        import pandas as pd
+
+        from nutrition5k.memoria import useful_levels
+
+        # Range 0-255 in 255 steps of 1: a central 99 % of width 51 spans 51 levels; 257 times more with 16 bits.
+        tensors = pd.DataFrame({"min": [0.0], "max": [255.0], "p0.5": [100.0], "p99.5": [151.0]})
+
+        self.assertAlmostEqual(useful_levels(tensors)[0], 51.0)
+        self.assertAlmostEqual(useful_levels(tensors, bits=16)[0], 51.0 * 257)
+
+    def test_dataset_separation_tells_apart_features_that_do_not_overlap(self) -> None:
+        import numpy as np
+
+        from nutrition5k.memoria import DATASETS, dataset_separation
+
+        random = np.random.default_rng(0)
+        samples = {f"{source}_features": random.normal(10 * index, 1, size=(40, 8))
+                   for index, source in enumerate(DATASETS)}
+        accuracy, distance = dataset_separation(samples)
+
+        self.assertEqual(accuracy, 1.0)
+        self.assertGreater(distance.iloc[0, 2], distance.iloc[0, 1])
+

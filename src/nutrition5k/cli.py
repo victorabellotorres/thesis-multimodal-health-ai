@@ -65,6 +65,18 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--schedule", choices=("constant", "cosine"), default="constant", help="lr schedule")
     train.add_argument("--weight-decay", type=float, default=0.01, help="AdamW, on every parameter")
     train.add_argument("--drop-path", type=float, default=0.0, help="stochastic depth rate of the backbone")
+    # Training-only extras (training/extras.py); runs that use them go to outputs/training_extras/.
+    train.add_argument("--distill", choices=("features", "oof"), help="distil from a teacher (needs --teacher)")
+    train.add_argument("--teacher", help="teacher run directory (features) or out-of-fold predictions CSV (oof)")
+    train.add_argument("--distill-weight", type=float, help="β (features, default 1.0) or α (oof, default 0.5)")
+    train.add_argument("--ingredient-weight", type=float, default=0.0, help="ingredient-presence head; 0: off")
+    train.add_argument("--depth-weight", type=float, default=0.0, help="height-grid head; 0: off")
+    train.add_argument("--fold", type=int, help="leave this fold of the train split out and predict it")
+    train.add_argument("--folds", type=int, default=5)
+    train.add_argument("--unified", action="store_true",
+                       help="train on data/unified (Nutrition5k + OmniFood8K, unified.py); runs go to outputs/unified/")
+    train.add_argument("--nvreal", action="store_true",
+                       help="with --unified: also the NV-Real train photos (×4); runs go to outputs/unified_nvreal/")
     train.add_argument(
         "--all-seeds",
         action="store_true",
@@ -91,8 +103,10 @@ def _parser() -> argparse.ArgumentParser:
     heads.add_argument("--num-workers", type=int, default=4, help="for the one-off feature extraction")
     vlm = commands.add_parser("vlm", help="zero-shot estimates from a vision-language model (reference)")
     vlm.add_argument("--model", required=True, help="model id at the provider, e.g. gemini-3.8-flash")
-    vlm.add_argument("--provider", choices=("gemini", "local"), required=True)
-    vlm.add_argument("--split", choices=("test", "val"), default="test")
+    vlm.add_argument("--provider", choices=("gemini", "local", "codex"), required=True,
+                     help="codex: OpenAI models through the Codex CLI signed in with ChatGPT (use --workers 1)")
+    vlm.add_argument("--split", choices=("test", "val", "omni_validation", "omni_test", "nvreal_test", "nvreal_validation"),
+                     default="test", help="Nutrition5k test or validation, or an external set of data/unified")
     vlm.add_argument("--limit", type=int, help="only the first N dishes (prompt check on val)")
     vlm.add_argument("--workers", type=int, default=8, help="parallel requests")
     export = commands.add_parser(
@@ -110,6 +124,44 @@ def _parser() -> argparse.ArgumentParser:
     edge.add_argument("--accuracy", action="store_true", help="also run the validation and test dishes on the phone")
     edge.add_argument("--calibration", type=int, default=500, help="training dishes for the quantize job")
     edge.add_argument("--no-wait", action="store_true", help="submit the jobs and return; a later call collects them")
+    commands.add_parser("unified-build", help="write data/unified: Nutrition5k + OmniFood8K crops and NV-Real")
+    unified_eval = commands.add_parser(
+        "unified-eval", help="score runs on the OmniFood8K validation/test and NV-Real (outputs/unified/<split>/external/)"
+    )
+    unified_eval.add_argument("--run", type=Path, action="append", required=True, help="run directory, repeatable")
+    unified_eval.add_argument("--sets", nargs="+", default=None,
+                              help="omni_validation omni_test nvreal_test nvreal_validation")
+    unified_eval.add_argument("--num-workers", type=int, default=4)
+    cache = commands.add_parser("federated-cache", help="cache the 224 px inputs of the federated runs")
+    cache.add_argument("--output", type=Path, required=True)
+    cache.add_argument("--limit", type=int, default=None, help="first images of each set only (pilot)")
+    cache.add_argument("--workers", type=int, default=8)
+    federated = commands.add_parser("federated", help="federated, local or pooled fine-tuning of a Nutrition5k model")
+    federated.add_argument("--cache", type=Path, required=True, help="folder written by federated-cache")
+    federated.add_argument("--output", type=Path, default=Path("outputs/federated/full"))
+    federated.add_argument("--scenario", choices=("silos", "users", "users_n5k"), default="silos")
+    federated.add_argument("--model", choices=("v2", "dinov2_s"), default="v2")
+    federated.add_argument("--method", choices=("local", "central", "fedavg", "fedprox", "fedper", "fedbn", "ffa",
+                                                "scaffold", "fednova", "fedavgm", "fedadam", "dp"),
+                           default="fedavg")
+    federated.add_argument("--trainable", choices=("head", "lora", "full"), default="lora")
+    federated.add_argument("--rounds", type=int, default=20)
+    federated.add_argument("--seed", type=int, default=0)
+    federated.add_argument("--lora-lr", type=float, default=1e-3)
+    federated.add_argument("--eval-every", type=int, default=5)
+    federated.add_argument("--clients", nargs="+", default=(), help="local runs of these silos only")
+    federated.add_argument("--validation", action="store_true", help="also score the OmniFood8K validation")
+    federated.add_argument("--local-fraction", type=float, default=1.0,
+                           help="share of each client's round trained per round (more rounds: more frequent averaging)")
+    federated.add_argument("--rank", type=int, default=8, help="LoRA rank (alpha = rank)")
+    federated.add_argument("--participation", type=float, default=1.0, help="share of the clients in each round")
+    federated.add_argument("--server-lr", type=float, default=1.0, help="server learning rate of fedavgm and fedadam")
+    federated.add_argument("--noise", type=float, default=0.0, help="dp: noise multiplier z")
+    federated.add_argument("--bits", type=int, default=32, help="8: updates quantised to 8 bits both ways")
+    cost = commands.add_parser("federated-cost", help="CPU cost of one training step of a federated client")
+    cost.add_argument("--model", choices=("v2", "dinov2_s"), required=True)
+    cost.add_argument("--trainable", choices=("head", "lora", "full"), required=True)
+    cost.add_argument("--batch", type=int, default=8)
     predict = commands.add_parser(
         "predict", help="estimate one dish from its overhead image with a trained run"
     )
@@ -117,7 +169,7 @@ def _parser() -> argparse.ArgumentParser:
         "--run", type=Path, required=True, help="run directory, e.g. outputs/mobilenet/full/v3/<run>"
     )
     predict.add_argument("image", type=Path, help="overhead rgb.png of one dish (640x480)")
-    for name in ("check", "prepare", "baseline", "train", "heads", "vlm"):
+    for name in ("check", "prepare", "baseline", "train", "heads", "vlm", "unified-eval"):
         commands.choices[name].add_argument(
             "--full", action="store_true", help="use the full split instead of the pilot"
         )
@@ -149,6 +201,24 @@ def main(argv: list[str] | None = None) -> int:
             return _vlm(args)
         if args.command in ("export", "edge"):
             return _edge(args)
+        if args.command == "unified-build":
+            return _unified_build()
+        if args.command == "unified-eval":
+            return _unified_eval(args)
+        if args.command == "federated-cache":
+            from .federated import build_cache
+
+            print(build_cache(args.output, limit=args.limit, workers=args.workers))
+            return 0
+        if args.command == "federated":
+            return _federated(args)
+        if args.command == "federated-cost":
+            import json
+
+            from .federated import train_step_cost
+
+            print(json.dumps(train_step_cost(args.model, args.trainable, args.batch)))
+            return 0
 
         dataset = load_dataset(DATA_ROOT, full=args.full)
         output = run_average_baseline(dataset, OUTPUT_ROOT)
@@ -287,16 +357,67 @@ def _train(args: argparse.Namespace) -> int:
         schedule=args.schedule,
         weight_decay=args.weight_decay,
         drop_path_rate=args.drop_path,
+        distill=args.distill,
+        teacher=args.teacher,
+        distill_weight=args.distill_weight,
+        ingredient_weight=args.ingredient_weight,
+        depth_weight=args.depth_weight,
+        fold=args.fold,
+        folds=args.folds,
     )
-    dataset = load_dataset(DATA_ROOT, full=args.full)
+    if bool(args.distill) != bool(args.teacher):
+        raise Nutrition5kError("--distill and --teacher go together")
+    if args.nvreal and not args.unified:
+        raise Nutrition5kError("--nvreal needs --unified")
+    if args.unified:
+        from .unified import load_unified
+
+        dataset = load_unified(full=args.full, nvreal=args.nvreal)
+        root = RUNS_ROOT / ("unified_nvreal" if args.nvreal else "unified")
+    else:
+        dataset, root = load_dataset(DATA_ROOT, full=args.full), RUNS_ROOT / ("training_extras" if config.uses_extras else family)
     if not dataset.excluded:
         raise Nutrition5kError(
             "run `nutrition5k preprocess` first: train leaves out the excluded dishes "
             "and validates on whole scan groups"
         )
     run = run_seeds if args.all_seeds else run_training
-    output = run(dataset, RUNS_ROOT / family, config)
+    output = run(dataset, root, config)
     print(f"results written to {output}")
+    return 0
+
+
+def _unified_build() -> int:
+    import json
+
+    from .unified import UNIFIED_ROOT, build_unified
+
+    UNIFIED_ROOT.mkdir(parents=True, exist_ok=True)
+    summary = build_unified(DATA_ROOT, out_root=UNIFIED_ROOT)
+    print(json.dumps({key: summary[key] for key in ("counts", "label_medians")}, indent=2))
+    return 0
+
+
+def _federated(args: argparse.Namespace) -> int:
+    from .federated import FedConfig, run_federated
+
+    config = FedConfig(scenario=args.scenario, model=args.model, method=args.method, trainable=args.trainable,
+                       rounds=args.rounds, seed=args.seed, lora_lr=args.lora_lr, eval_every=args.eval_every,
+                       clients=tuple(args.clients), validation=args.validation, local_fraction=args.local_fraction,
+                       rank=args.rank, participation=args.participation, server_lr=args.server_lr,
+                       noise=args.noise, bits=args.bits)
+    print(run_federated(config, args.cache, args.output))
+    return 0
+
+
+def _unified_eval(args: argparse.Namespace) -> int:
+    from .unified import EXTERNAL_SETS, evaluate_external
+
+    output = RUNS_ROOT / "unified" / ("full" if args.full else "pilot") / "external"
+    for run in args.run:
+        results = evaluate_external(run, output, tuple(args.sets or EXTERNAL_SETS), full=args.full,
+                                    num_workers=args.num_workers)
+        print(run.name, {name: round(value, 2) for name, value in results.items()})
     return 0
 
 

@@ -2,7 +2,9 @@
 
 The VLMs see the same plate crop and are scored with the same metrics, but they are never trained on Nutrition5k.
 Every model is reached through an OpenAI-compatible chat API: Gemini in the cloud, and llama.cpp's
-``llama-server`` for a local model (Qwen3-VL on a pod). Only the standard library is used, so no SDK is needed.
+``llama-server`` for a local model (Qwen3-VL on a pod). OpenAI's models are reached through the Codex CLI signed in
+with a ChatGPT plan (``provider="codex"``): the plan's allowance instead of API billing, but the model answers as the
+Codex agent, with its own system prompt. Only the standard library is used, so no SDK is needed.
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ import io
 import json
 import os
 import re
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -31,6 +35,7 @@ from .models.average import AverageBaseline
 PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
     "local": ("http://127.0.0.1:8080/v1", None),  # llama-server
+    "codex": ("codex exec (ChatGPT sign-in)", None),  # the Codex CLI, not an HTTP API
 }
 # One zero-shot prompt for every model, without hints about the camera or Nutrition5k. Fixed before the test call.
 PROMPT = (
@@ -46,7 +51,7 @@ FIELDS = dict(zip(("mass_g", "calories_kcal", "fat_g", "carbohydrate_g", "protei
 class VLMConfig:
     model: str  # model id at the provider, e.g. "gemini-3.8-flash"
     provider: str  # key of PROVIDERS
-    split: str = "test"  # "test", or "val" to check the prompt before the test call
+    split: str = "test"  # "test", "val" (to check the prompt before the test call) or an external set (unified.py)
     limit: int | None = None  # only the first N dishes
     image_size: int = 448  # side of the plate crop sent (448 = native, no resize)
     workers: int = 8  # parallel requests
@@ -70,9 +75,8 @@ def run_vlm(dataset: Dataset, output_root: Path, config: VLMConfig) -> Path:
         raise RuntimeError(f"set {key_variable} to use {config.provider}")
     output = output_root / dataset.mode / config.name(dataset.mode)
     output.mkdir(parents=True, exist_ok=True)
-    train, validation = split_validation(dataset.train, 0.1, dataset.groups)
-    records = [record for record in (validation if config.split == "val" else dataset.test) if record.image]
-    records = records[: config.limit] if config.limit else records
+    train, _ = split_validation(dataset.train, 0.1, dataset.groups)
+    records = split_records(dataset, config.split, config.limit)
     write_json(output / "config.json", {
         **asdict(config), "base_url": base_url, "prompt": PROMPT, "crop_box": list(CROP_BOX),
         "dishes": len(records), "started_at": datetime.now().isoformat(timespec="seconds"),
@@ -114,6 +118,9 @@ def run_vlm(dataset: Dataset, output_root: Path, config: VLMConfig) -> Path:
         # Some providers leave the thinking tokens out of completion_tokens; total - prompt counts them.
         "total_tokens": sum(row["usage"].get("total_tokens", 0) for row in rows),
         "mean_seconds": sum(row["seconds"] for row in rows) / len(rows),  # per request, incl. network and queue
+        # Every usage field as the provider names it (Codex: input_tokens, cached_input_tokens, output_tokens, ...).
+        "usage": {key: sum(row["usage"].get(key, 0) for row in rows)
+                  for key in sorted({key for row in rows for key, value in row["usage"].items() if isinstance(value, int)})},
     })
     return output
 
@@ -131,12 +138,30 @@ def parse_answer(text: str) -> tuple[float, ...] | None:
     return None
 
 
-def plate_jpeg(path: Path, size: int) -> str:
-    """The plate crop (``CROP_BOX``) at ``size`` px, as base64 JPEG."""
+def split_records(dataset: Dataset, split: str, limit: int | None = None) -> list:
+    """The photos of ``split``: "test", "val" (the training validation split) or an external set (unified.py)."""
+    if split in ("test", "val"):
+        validation = split_validation(dataset.train, 0.1, dataset.groups)[1]
+        records = [record for record in (validation if split == "val" else dataset.test) if record.image]
+    else:  # e.g. the NV-Real validation photos, stored square in data/unified
+        from .unified import load_external
+
+        records = list(load_external(split, full=dataset.mode == "full"))
+    return records[:limit] if limit else records
+
+
+def plate_crop(path: Path) -> Image.Image:
+    """The plate crop (``CROP_BOX``) of a photo, in RGB. A square image is already a crop (unified.py)."""
     x0, y0, side = CROP_BOX
     with Image.open(path) as image:
-        crop = image.convert("RGB").crop((x0, y0, x0 + side, y0 + side))
-    if size != side:
+        crop = image.convert("RGB")
+    return crop if crop.width == crop.height else crop.crop((x0, y0, x0 + side, y0 + side))
+
+
+def plate_jpeg(path: Path, size: int) -> str:
+    """The plate crop at ``size`` px, as base64 JPEG."""
+    crop = plate_crop(path)
+    if size != crop.width:
         crop = crop.resize((size, size), Image.Resampling.BICUBIC)
     buffer = io.BytesIO()
     crop.save(buffer, format="JPEG", quality=95)
@@ -149,14 +174,15 @@ def _ask_dish(base_url: str, key: str | None, config: VLMConfig, record) -> dict
     usage, text, error, began = {}, None, None, time.perf_counter()
     for attempt in range(config.tries):
         try:
-            text, call_usage = _chat(base_url, key, config.model, image)
+            ask = _codex if config.provider == "codex" else _chat
+            text, call_usage = ask(base_url, key, config.model, image)
             error = None
         except urllib.error.HTTPError as exc:
             if exc.code in (400, 401, 403, 404):  # wrong key, model or request: stop at the first dish
                 raise RuntimeError(f"{exc.code} from {base_url}: {exc.read().decode(errors='replace')[:500]}")
             text, call_usage, error = None, {}, repr(exc)
             time.sleep(2 ** (attempt + 2))
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as exc:
+        except (urllib.error.URLError, TimeoutError, KeyError, ValueError, subprocess.TimeoutExpired) as exc:
             text, call_usage, error = None, {}, repr(exc)
             time.sleep(2 ** (attempt + 2))  # 4, 8, 16 s: rate limits and transient server errors
         for name, value in call_usage.items():
@@ -169,17 +195,73 @@ def _ask_dish(base_url: str, key: str | None, config: VLMConfig, record) -> dict
             "usage": usage, "seconds": time.perf_counter() - began}
 
 
-def _chat(base_url: str, key: str | None, model: str, image: str, timeout=600) -> tuple[str, dict]:
+def _chat(base_url: str, key: str | None, model: str, image: str, timeout=600, prompt: str = PROMPT,
+          response_format: dict | None = None) -> tuple[str, dict]:
     """One chat completion with the prompt and the image; the provider's default sampling and thinking."""
     body = {"model": model, "messages": [{"role": "user", "content": [
-        {"type": "text", "text": PROMPT},
+        {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}},
-    ]}]}
+    ]}], **({"response_format": response_format} if response_format else {})}
     headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
     request = urllib.request.Request(f"{base_url}/chat/completions", json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         data = json.load(response)
     return data["choices"][0]["message"]["content"], data.get("usage") or {}
+
+
+def _codex(_url, _key, model: str, image: str, timeout=600) -> tuple[str, dict]:
+    """One answer from ``codex exec``: the same prompt and image, in an empty read-only folder, without the user's
+    config, rules or a saved session. Token usage comes from the ``--json`` events. A usage-limit error stops the run
+    (``RuntimeError``), so no dish is sent after the plan's allowance is spent."""
+    with tempfile.TemporaryDirectory() as folder:
+        photo, answer = Path(folder) / "dish.jpg", Path(folder) / "answer.txt"
+        photo.write_bytes(base64.b64decode(image))
+        command = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+                   "--sandbox", "read-only", "--cd", folder, "--model", model, "--image", str(photo),
+                   "--output-last-message", str(answer), "--json", "--color", "never", "-"]
+        result = subprocess.run(command, input=PROMPT, capture_output=True, text=True, timeout=timeout)
+        if result.returncode:
+            raise RuntimeError(f"codex exec failed: {(result.stderr or result.stdout)[-800:]}")
+        usage = {}
+        for line in result.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and isinstance(event.get("usage"), dict):
+                usage = event["usage"]
+        return answer.read_text(encoding="utf-8") if answer.is_file() else "", usage
+
+
+# Which ingredients a small local VLM sees, answering only with names from a fixed list (the frequent Nutrition5k
+# ingredients): llama-server constrains the answer to that JSON, so it can be scored and used as features.
+INGREDIENT_PROMPT = "Which foods are on this plate?"
+
+
+def run_ingredients(records, names: list[str], output: Path, base_url: str = PROVIDERS["local"][0],
+                    model: str = "local") -> dict[str, list[str]]:
+    """Ask the VLM which of ``names`` each dish holds, once per dish (``ingredients.jsonl`` resumes a stopped run).
+    Returns dish id → the names it gave, without repeats."""
+    schema = {"type": "object", "required": ["foods"], "properties": {
+        "foods": {"type": "array", "items": {"enum": names}, "maxItems": 8, "uniqueItems": True}}}
+    output.mkdir(parents=True, exist_ok=True)
+    log = output / "ingredients.jsonl"
+    answers = {row["dish_id"]: row for row in _read_jsonl(log)}
+    for record in records:
+        if record.dish_id in answers:
+            continue
+        began = time.perf_counter()
+        text, _ = _chat(base_url, None, model, plate_jpeg(record.image, 448), prompt=INGREDIENT_PROMPT,
+                        response_format={"type": "json_schema", "json_schema": {"name": "foods", "schema": schema}})
+        try:
+            foods = list(dict.fromkeys(json.loads(text)["foods"]))
+        except (ValueError, KeyError, TypeError):
+            foods = []
+        answers[record.dish_id] = {"dish_id": record.dish_id, "foods": foods, "text": text,
+                                   "seconds": time.perf_counter() - began}
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(answers[record.dish_id]) + "\n")
+    return {record.dish_id: answers[record.dish_id]["foods"] for record in records}
 
 
 def _read_jsonl(path: Path) -> list[dict]:

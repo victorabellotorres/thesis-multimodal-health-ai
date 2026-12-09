@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nutrición desde una foto · demostrador</title>
+<link rel="stylesheet" href="/static/css/demo.css">
+</head>
+<body>
+<header class="bar">
+  <div class="bar-inner">
+    <a class="brand" href="#escaner"><span class="brand-mark">Nutrición desde una foto</span><span class="brand-sub" id="device-label">demostrador</span></a>
+    <nav class="tabs" aria-label="Secciones">
+      <a class="tab" href="#escaner">Escáner</a>
+      <a class="tab" href="#foto">La foto</a>
+      <a class="tab" href="#modelos">Los modelos</a>
+      <a class="tab" href="#platos">Platos de prueba</a>
+      <a class="tab" href="#otras-camaras">Otras cámaras</a>
+      <a class="tab" href="#limites">Límites</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- ============================================================ escáner -->
+  <section class="hero" id="escaner" aria-labelledby="t-escaner">
+    <div class="hero-text">
+      <span class="eyebrow">Demostrador en tiempo real</span>
+      <h1 id="t-escaner">Pon el plato debajo <em>y escanéalo</em>.</h1>
+      <p class="lead">Masa, energía, grasa, carbohidratos y proteína a partir de una sola foto cenital. Los modelos se ejecutan en la propia placa, sin internet.</p>
+    </div>
+
+    <div class="scanner-grid">
+      <div class="card scanner-card">
+        <div class="scanner-tools">
+          <div class="seg" id="source" role="group" aria-label="Origen de la foto"></div>
+          <label class="ghost upload">Subir foto<input type="file" accept="image/*" capture="environment" id="file" hidden></label>
+        </div>
+        <div class="viewer" id="viewer">
+          <img id="stream" alt="Vista de la cámara" hidden>
+          <video id="video" playsinline muted hidden></video>
+          <img id="still" alt="Foto escaneada" hidden>
+          <div class="viewer-empty" id="viewer-empty">Sin cámara. Sube una foto o prueba con un plato de test.</div>
+          <div class="frame" id="frame" aria-hidden="true">
+            <div class="frame-box" id="frame-box">
+              <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+              <div class="scan-line"></div>
+              <div class="scan-grid" id="scan-grid"></div>
+              <span class="frame-tag" id="frame-tag">lo que ve el modelo</span>
+            </div>
+          </div>
+        </div>
+        <div class="scanner-actions">
+          <div class="model-toggle" id="model-toggle" role="group" aria-label="Modelos"></div>
+          <button class="primary" id="scan" type="button">Escanear</button>
+        </div>
+        <div class="zoom-row" id="zoom-row" hidden>
+          <span class="small muted">Acercar la cámara:</span>
+          <div class="seg" id="zoom" role="group" aria-label="Encuadre del plato de ejemplo"></div>
+          <span class="small muted">El plato es el mismo, pero parece más grande, y la masa predicha sube.</span>
+        </div>
+      </div>
+
+      <aside class="card results" id="results" aria-live="polite">
+        <span class="eyebrow">Resultado</span>
+        <p class="muted small" id="results-empty">Aquí aparecerán los cinco valores de cada modelo y cuánto ha tardado la placa.</p>
+        <div class="times" id="times" hidden></div>
+        <div id="results-body"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============================================================ la foto -->
+  <section class="section" id="foto" aria-labelledby="t-foto">
+    <div class="section-head">
+      <span class="eyebrow">Paso a paso</span>
+      <h2 id="t-foto">Qué le pasa <em>a la foto</em></h2>
+      <p class="lead">Lo mismo que en el entrenamiento: un recorte fijo, 224 × 224 píxeles y tres matrices de números. Se actualiza con cada escaneo.</p>
+    </div>
+    <ol class="steps" id="steps"></ol>
+  </section>
+
+  <!-- ============================================================ modelos -->
+  <section class="section" id="modelos" aria-labelledby="t-modelos">
+    <div class="section-head">
+      <span class="eyebrow">Por dentro</span>
+      <h2 id="t-modelos">Cómo mira <em>cada modelo</em></h2>
+      <p class="lead">Redes convolucionales, híbridas y transformers, entrenados con el mismo protocolo. Cuanto más grande, menos error y más lento. Algunos se entrenaron además con OmniFood8K o con fotos de móvil de NutritionVerse-Real.</p>
+    </div>
+    <div class="card model-table" id="model-table"></div>
+    <p class="small muted">Pulsa una fila (o un modelo en el escáner) para añadirlo o quitarlo. Debajo, el detalle de los elegidos.</p>
+    <div class="model-cards" id="model-cards"></div>
+
+    <div class="occlusion card">
+      <div class="occlusion-head">
+        <div class="occlusion-text">
+          <h3>Qué zonas <em>pesan</em> en la predicción</h3>
+          <p class="small muted">Se tapa un cuadrado gris de 32 píxeles en cada posición y se mide cuánto baja la predicción. Cuanto más azul, más aporta esa zona. Mismo método para los tres modelos, calculado de antemano.</p>
+        </div>
+        <div class="seg" id="occlusion-target" role="group" aria-label="Objetivo"></div>
+      </div>
+      <div class="occlusion-dishes" id="occlusion-dishes"></div>
+      <div class="occlusion-maps" id="occlusion-maps"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ platos -->
+  <section class="section" id="platos" aria-labelledby="t-platos">
+    <div class="section-head">
+      <span class="eyebrow">Con la respuesta correcta</span>
+      <h2 id="t-platos">Platos de prueba <em>de Nutrition5k</em></h2>
+      <p class="lead">Doce platos del conjunto de test, que ningún modelo vio al entrenar, ordenados por calorías. Pulsa uno para analizarlo en la placa y compararlo con lo que pesaba de verdad.</p>
+    </div>
+    <div class="dishes" id="dishes"></div>
+    <div id="dish-groups"></div>
+  </section>
+
+  <!-- ============================================================ límites -->
+  <section class="section" id="limites" aria-labelledby="t-limites">
+    <div class="section-head">
+      <span class="eyebrow">Para que funcione</span>
+      <h2 id="t-limites">Dónde acierta <em>y dónde no</em></h2>
+    </div>
+    <div class="limits" id="limits"></div>
+  </section>
+</main>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

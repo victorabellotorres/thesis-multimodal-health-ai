@@ -1,0 +1,12 @@
+{
+  "device_label": "Arduino UNO Q",
+  "device_machine": "aarch64",
+  "camera": 0,
+  "camera_size": [1280, 720],
+  "crop": {"x": 0.5, "y": 0.5, "size": 1.0},
+  "crop_cm": 35,
+  "threads": 4,
+  "max_models_MB": 1225,
+  "models": null,
+  "default_models": ["mobilenetv2", "dinov2_s"]
+}

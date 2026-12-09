@@ -52,6 +52,8 @@ class DishRecord:
     total_carb: float
     total_protein: float
     image: Path | None = None  # overhead rgb.png; None when it is not downloaded
+    # Unified dataset (unified.py): training draws one of these views at random each time; empty for Nutrition5k.
+    views: tuple[Path, ...] = ()
 
     @property
     def targets(self) -> TargetValues:
@@ -74,6 +76,8 @@ class Dataset:
     excluded: frozenset[str] = frozenset()
     # Dish id → scan group (see preprocess.scan_groups); empty before `preprocess`.
     groups: Mapping[str, str] = field(default_factory=dict)
+    # A fixed validation set, already out of train (unified.py: the Nutrition5k validation); None splits it from train.
+    validation: tuple[DishRecord, ...] | None = None
 
 
 def load_dataset(root: Path, full: bool = False) -> Dataset:

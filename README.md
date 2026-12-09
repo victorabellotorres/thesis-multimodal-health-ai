@@ -284,6 +284,9 @@ Notebooks:
   comparison tables and charts for choosing configurations by validation,
   cost (MACs, CPU latency), test metrics of the final models, and a gallery of
   test dishes with real and predicted values.
+- `notebooks/results_memoria.ipynb` trains nothing; it draws the figures of the report and prints the tables behind
+  them (`src/nutrition5k/memoria.py`), into `outputs/memoria/figures/`. The activation statistics of the large models
+  are cached in `outputs/memoria/activations/`; without the cache, run them one at a time.
 - `notebooks/finalists/experiments.ipynb` trains the finalists of every family
   (stage 3: seeds of the common recipe, then one recipe change at a time); their
   runs land in each family's `outputs/<family>/`.

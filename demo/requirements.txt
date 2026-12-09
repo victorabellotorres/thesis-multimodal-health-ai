@@ -1,0 +1,8 @@
+# The board's side of the demonstrator (no PyTorch): python -m pip install -r requirements.txt
+numpy
+pillow
+onnxruntime
+fastapi
+uvicorn
+python-multipart
+opencv-python-headless

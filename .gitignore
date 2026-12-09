@@ -15,3 +15,7 @@ hash-tar.txt
 
 # API keys (GEMINI_API_KEY=...), never in Git
 .env
+
+# Demonstrator assets: exported weights and dataset images (demo/export_models.py)
+/demo/assets/
+/demo/.wheels/

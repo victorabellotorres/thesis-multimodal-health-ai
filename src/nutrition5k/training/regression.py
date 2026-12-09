@@ -37,6 +37,10 @@ HISTORY_COLUMNS = (
     "seconds",
     "gpu_memory_gb",
 )
+# Training-only extras (training/extras.py): the default β of feature distillation and α of the out-of-fold
+# teacher, fixed before any result (notes/decisions_and_concepts/training-extras.md).
+DISTILL_WEIGHTS = {"features": 1.0, "oof": 0.5}
+EXTRA_FIELDS = ("distill", "teacher", "distill_weight", "ingredient_weight", "depth_weight", "fold", "folds")
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,28 @@ class TrainConfig:
     schedule: str = "constant"  # "cosine": both learning rates decay to 0 over the epochs
     weight_decay: float = DEFAULT_WEIGHT_DECAY  # AdamW, on every parameter
     drop_path_rate: float = 0.0  # stochastic depth of the backbone
+    # Training-only extras; off by default, so earlier runs keep their names and configs.
+    distill: str | None = None  # "features" (frozen teacher run) or "oof" (out-of-fold predictions CSV)
+    teacher: str | None = None  # the teacher run directory, or the out-of-fold CSV
+    distill_weight: float | None = None  # None: DISTILL_WEIGHTS[distill]
+    ingredient_weight: float = 0.0  # ingredient-presence head
+    depth_weight: float = 0.0  # height-grid head
+    fold: int | None = None  # train without this fold of the train split and predict it (out-of-fold teacher)
+    folds: int = 5
+
+    @property
+    def distill_strength(self) -> float:
+        return DISTILL_WEIGHTS[self.distill] if self.distill_weight is None else self.distill_weight
+
+    @property
+    def extra_losses(self) -> bool:
+        """Whether the loss has a teacher or an auxiliary head (training/extras.py)."""
+        return bool(self.distill or self.ingredient_weight or self.depth_weight)
+
+    @property
+    def uses_extras(self) -> bool:
+        """Extra losses or a fold run; these runs go to outputs/training_extras/."""
+        return self.extra_losses or self.fold is not None
 
     def base_name(self, dataset_mode: str) -> str:
         """Run name without the seed, shared by every seed of one configuration."""
@@ -74,12 +100,26 @@ class TrainConfig:
                 "" if self.schedule == "constant" else f"-{self.schedule}",
                 "" if self.weight_decay == DEFAULT_WEIGHT_DECAY else f"-wd{self.weight_decay:g}",
                 "" if not self.drop_path_rate else f"-dp{self.drop_path_rate:g}",
+                self._extras_suffix(),
             )
         )
         return f"{self.backbone}-ft_{unfreeze}-{self.heads}-h{hidden}-{self.image_size}{extra}-{dataset_mode}"
 
     def run_name(self, dataset_mode: str) -> str:
         return f"{self.base_name(dataset_mode)}-s{self.seed}"
+
+    def _extras_suffix(self) -> str:
+        """-kdfeat, -kdoof, -ing, -depth (with the weight when it is not the default) and -fold<k>of<n>."""
+        parts = []
+        if self.distill:
+            weight = "" if self.distill_strength == DISTILL_WEIGHTS[self.distill] else f"{self.distill_strength:g}"
+            parts.append(f"-kd{'feat' if self.distill == 'features' else 'oof'}{weight}")
+        for name, weight in (("ing", self.ingredient_weight), ("depth", self.depth_weight)):
+            if weight:
+                parts.append(f"-{name}" + ("" if weight == 1 else f"{weight:g}"))
+        if self.fold is not None:
+            parts.append(f"-fold{self.fold}of{self.folds}")
+        return "".join(parts)
 
 
 class DishImages(torch.utils.data.Dataset):
@@ -95,8 +135,12 @@ class DishImages(torch.utils.data.Dataset):
 
     def __getitem__(self, index: int):
         record = self.records[index]
-        image = Image.open(record.image).convert("RGB")
-        return self.transform(image), torch.tensor(record.targets) / self.scale
+        return self.transform(record_image(record)), torch.tensor(record.targets) / self.scale
+
+
+def record_image(record: DishRecord) -> Image.Image:
+    """The record's RGB image: one of its ``views`` at random if it has them (unified training), else ``image``."""
+    return Image.open(random.choice(record.views) if record.views else record.image).convert("RGB")
 
 
 def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Path:
@@ -112,6 +156,12 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
     device = _device()
 
     train, validation, test, dropped = splits(dataset, config.validation_fraction)
+    held_out = ()
+    if config.uses_extras:
+        from . import extras  # imported here: extras builds on this module
+
+        if config.fold is not None:
+            train, held_out = extras.fold_split(train, config.folds, config.fold, dataset.groups)
     scale = AverageBaseline.fit(train).means
 
     model = NutritionNet(
@@ -127,8 +177,9 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
     eval_transform = _transform(model, config.image_size)
     train_transform = _transform(model, config.image_size, augment=config.augment)
 
+    extra = extras.Extras(config, dataset, train, model, scale, device) if config.extra_losses else None
     backbone_parameters = [p for p in model.backbone.parameters() if p.requires_grad]
-    head_parameters = list(model.head.parameters())
+    head_parameters = list(model.head.parameters()) + (list(extra.layers.parameters()) if extra else [])
     groups = [{"params": head_parameters, "lr": config.head_lr}]
     if backbone_parameters:
         groups.append({"params": backbone_parameters, "lr": config.backbone_lr})
@@ -147,7 +198,8 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
         "trainable_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
         "backbone_parameters": sum(p.numel() for p in model.backbone.parameters()),
         "trainable_backbone_parameters": sum(p.numel() for p in backbone_parameters),
-        "counts": {"train": len(train), "validation": len(validation), "test": len(test)},
+        "counts": {"train": len(train), "validation": len(validation), "test": len(test),
+                   **({"held_out": len(held_out)} if held_out else {})},
         "dropped_without_image": dropped,
         "excluded_dishes": sorted(dataset.excluded),  # label errors, out of train and validation
         "validation_split": "scan groups" if dataset.groups else "dishes",
@@ -160,11 +212,24 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
             "started_at": datetime.now().isoformat(timespec="seconds"),  # latest (re)start
         },
     }
+    if dataset.validation is not None:
+        run_config["dataset"] = {"root": str(dataset.root), "validation": "fixed by the dataset (unified.py)"}
+    if extra:
+        run_config["extras"] = extra.summary
+    elif not config.uses_extras:  # runs without extras keep the config.json of earlier runs
+        for key in EXTRA_FIELDS:
+            run_config.pop(key)
     write_json(output / "config.json", run_config)
     tracker = _wandb_run(output.name, run_config)
 
+    images = (
+        extras.AugmentedDishImages(train, _backbone_transform(model, config.image_size), scale,
+                                   AUGMENT_VARIANTS[config.augment])
+        if extra
+        else DishImages(train, train_transform, scale)
+    )
     loader = DataLoader(
-        DishImages(train, train_transform, scale),
+        images,
         batch_size=config.batch_size,
         shuffle=True,
         num_workers=config.num_workers,
@@ -181,6 +246,8 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
         optimizer.load_state_dict(state["optimizer"])
         if "scheduler" in state:
             scheduler.load_state_dict(state["scheduler"])
+        if extra:
+            extra.layers.load_state_dict(state["extras"])
         start, best = state["epoch"] + 1, state["best"]
         print(f"resuming {output.name} at epoch {start}")
 
@@ -190,15 +257,20 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
             torch.cuda.reset_peak_memory_stats()
         model.train()
         total, count = 0.0, 0
-        for images, targets in loader:
-            images, targets = images.to(device), targets.to(device)
-            loss = torch.nn.functional.l1_loss(model(images), targets)
+        for batch in loader:
+            images, targets = batch[0].to(device), batch[1].to(device)
+            if extra:  # the extra losses; `main` is the plain L1 on the labels, logged as train_loss
+                loss, main = extra.loss(model, images, targets, batch[2].to(device), batch[3].to(device))
+            else:
+                loss = main = torch.nn.functional.l1_loss(model(images), targets)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            total += loss.item() * len(images)
+            total += main.item() * len(images)
             count += len(images)
         scheduler.step()
+        if extra:
+            extra.end_epoch(output / "extras_history.csv", epoch)
 
         predictions = _predict(model, validation, eval_transform, scale, config, device)
         evaluation = evaluate_predictions(validation, predictions)
@@ -230,6 +302,7 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
                 "scheduler": scheduler.state_dict(),
                 "epoch": epoch,
                 "best": best,
+                **({"extras": extra.layers.state_dict()} if extra else {}),
             },
             output / "last.pt",
         )
@@ -255,6 +328,9 @@ def run_training(dataset: Dataset, output_root: Path, config: TrainConfig) -> Pa
             output / "evaluation_clean.json",
             evaluate_predictions(clean, {record.dish_id: predictions[record.dish_id] for record in clean}),
         )
+    if held_out:  # the out-of-fold teacher's predictions on the dishes this fold never saw
+        write_predictions(output / "predictions_heldout.csv",
+                          _predict(model, held_out, eval_transform, scale, config, device))
     if tracker:
         tracker.finish()
     return output
@@ -324,7 +400,10 @@ def _predict(
 
 def splits(dataset: Dataset, validation_fraction: float):
     """Train, validation and test records with an image, and how many each split lost without one."""
-    train, validation = split_validation(dataset.train, validation_fraction, dataset.groups)
+    if dataset.validation is not None:  # fixed by the dataset (unified.py)
+        train, validation = dataset.train, dataset.validation
+    else:
+        train, validation = split_validation(dataset.train, validation_fraction, dataset.groups)
     records = {"train": train, "validation": validation, "test": dataset.test}
     dropped = {split: sum(not record.image for record in rows) for split, rows in records.items()}
     kept = (tuple(record for record in rows if record.image) for rows in records.values())
@@ -364,7 +443,13 @@ class RandomDihedral:
 
 
 def crop_plate(image: Image.Image) -> Image.Image:
-    """The fixed square of the overhead image that holds the plate (``CROP_BOX``)."""
+    """The fixed square of the overhead image that holds the plate (``CROP_BOX``).
+
+    A square image is taken as already cropped: the unified dataset stores its crops (unified.py). Nutrition5k
+    frames are 640×480, so they are always cropped.
+    """
+    if image.width == image.height:
+        return image
     x0, y0, side = CROP_BOX
     return image.crop((x0, y0, x0 + side, y0 + side))
 
