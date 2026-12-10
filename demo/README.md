@@ -9,15 +9,15 @@ valor real. Cualquiera en la misma WiFi puede entrar desde el móvil y subir una
 |---|---|---|
 | `export_models.py` | Exporta los modelos con una segunda salida (el mapa), los datos de cada modelo, los platos de ejemplo, los mapas de oclusión y el conjunto de medida | portátil (`code/.venv`) |
 | `pipeline.py` | De la foto a los cinco valores: recorte, 224 px bicúbico, modelo, imágenes de cada paso | placa |
-| `server.py` | La web y la API (`/api/info`, `/api/stream`, `/api/scan`, `/api/analyse`, `/api/dish/<id>`); carga cada modelo la primera vez que se usa, y al arrancar los de `default_models` | placa |
+| `server.py` | La web y la API (`/api/info`, `/api/board`, `/api/stream`, `/api/scan`, `/api/analyse`, `/api/dish/<id>`); carga cada modelo la primera vez que se usa, y al arrancar los de `default_models` | placa |
 | `camera.py` | La webcam USB (OpenCV), con la última imagen para la vista previa y los escaneos | placa |
 | `bench.py` | Latencia, memoria y error en los 507 platos de test; comprueba que las predicciones son las del portátil | placa (y portátil) |
-| `device.py` | Qué máquina es (para la web y `bench.py`) | placa |
+| `device.py` | Qué máquina es y qué está haciendo (temperatura, carga, núcleos, memoria), leído de `/proc`, `/sys` y el device tree; lo que no se puede leer sale como «—» | placa |
 | `deploy.sh` | Copia todo a la placa por USB (ADB) o SSH e instala las dependencias sin internet | portátil |
 | `run.sh` | Arranca el servidor (o `./run.sh bench.py`) con las dependencias de `pylib/` | placa |
 | `board.sh` | Maneja la placa por USB: `start`, `stop`, `restart`, `status`, `log [-f]`, `shell` | portátil |
 | `config.json` | Recorte de la cámara, cámara, hilos, nombre del equipo | placa |
-| `web/` | La página (mismo estilo que `presentacion/`) | navegador |
+| `web/` | La página: 01 La foto, 02 Los modelos, 03 La lectura, 04 La placa, 05 Por dentro, 06 Límites. Tipografías Bricolage Grotesque, IBM Plex Mono y Doto (SIL OFL 1.1, en `web/vendor/fonts/` con sus licencias, porque la placa no tiene internet) | navegador |
 | `assets/` | Lo que genera `export_models.py`: pesos e imágenes del dataset, **fuera de Git** | placa |
 
 ## Pasos
@@ -75,6 +75,11 @@ del lado corto). Si la cámara no queda centrada sobre el plato, se mueve ahí.
   y la masa predicha sube: los modelos estiman la masa por el tamaño aparente. Probado en el portátil el 2026-12-07
   (un plato de 72 g: 70, 109 y 125 g con MobileNetV2) y desplegado en la placa ese día con
   `deploy.sh adb dishes`: un plato de 173 g da 219, 388 y 343 g con MobileNetV2 y 187, 307 y 470 g con DINOv2-S.
+- **La placa (04):** qué máquina es (modelo y chip del device tree, núcleos y frecuencias, memoria, disco, sistema,
+  versiones de Python y ONNX Runtime, red) y qué hace ahora (temperatura, carga, uso y frecuencia de cada núcleo,
+  memoria del servidor, modelos en memoria, última inferencia), pedido a `/api/board` cada 4 s mientras la pestaña
+  está visible; debajo, lo medido con `bench.py` en esa máquina. Servida desde el portátil enseña los datos del
+  portátil.
 
 ## A tener en cuenta
 

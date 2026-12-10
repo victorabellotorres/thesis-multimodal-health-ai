@@ -1,102 +1,117 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="papel">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nutrición desde una foto · demostrador</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/css/demo.css">
 </head>
 <body>
-<header class="bar">
-  <div class="bar-inner">
-    <a class="brand" href="#escaner"><span class="brand-mark">Nutrición desde una foto</span><span class="brand-sub" id="device-label">demostrador</span></a>
-    <nav class="tabs" aria-label="Secciones">
-      <a class="tab" href="#escaner">Escáner</a>
-      <a class="tab" href="#foto">La foto</a>
-      <a class="tab" href="#modelos">Los modelos</a>
-      <a class="tab" href="#platos">Platos de prueba</a>
-      <a class="tab" href="#otras-camaras">Otras cámaras</a>
-      <a class="tab" href="#limites">Límites</a>
-    </nav>
+<header class="strip">
+  <div class="strip-row">
+    <a class="brand" href="#foto"><b>Nutrición desde una foto</b><span id="device-label">demostrador</span></a>
+    <div class="vitals" id="vitals" title="Lecturas en directo de esta máquina">
+      <span class="vital state"><span class="led" id="led"></span><b id="vital-state">conectando</b></span>
+      <span class="vital"><i>CPU</i><b id="vital-temp">—</b></span>
+      <span class="vital"><i>RAM libre</i><b id="vital-ram">—</b></span>
+    </div>
+    <button class="theme" id="theme" type="button" aria-pressed="false" title="Cambiar entre papel y fósforo">Fósforo</button>
   </div>
+  <nav class="stations" aria-label="Secciones">
+    <a href="#foto"><i>01</i>La foto</a>
+    <a href="#modelos"><i>02</i>Los modelos</a>
+    <a href="#lectura"><i>03</i>La lectura</a>
+    <a href="#placa"><i>04</i>La placa</a>
+    <a href="#por-dentro"><i>05</i>Por dentro</a>
+    <a href="#limites"><i>06</i>Límites</a>
+  </nav>
 </header>
 
 <main>
-  <!-- ============================================================ escáner -->
-  <section class="hero" id="escaner" aria-labelledby="t-escaner">
-    <div class="hero-text">
-      <span class="eyebrow">Demostrador en tiempo real</span>
-      <h1 id="t-escaner">Pon el plato debajo <em>y escanéalo</em>.</h1>
-      <p class="lead">Masa, energía, grasa, carbohidratos y proteína a partir de una sola foto cenital. Los modelos se ejecutan en la propia placa, sin internet.</p>
-    </div>
+  <p class="intro">Masa, energía, grasa, carbohidratos y proteína de un plato a partir de una sola foto cenital. Los modelos se ejecutan en la CPU de esta máquina, sin internet.</p>
 
-    <div class="scanner-grid">
-      <div class="card scanner-card">
-        <div class="scanner-tools">
-          <div class="seg" id="source" role="group" aria-label="Origen de la foto"></div>
-          <label class="ghost upload">Subir foto<input type="file" accept="image/*" capture="environment" id="file" hidden></label>
-        </div>
-        <div class="viewer" id="viewer">
-          <img id="stream" alt="Vista de la cámara" hidden>
-          <video id="video" playsinline muted hidden></video>
-          <img id="still" alt="Foto escaneada" hidden>
-          <div class="viewer-empty" id="viewer-empty">Sin cámara. Sube una foto o prueba con un plato de test.</div>
-          <div class="frame" id="frame" aria-hidden="true">
-            <div class="frame-box" id="frame-box">
-              <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-              <div class="scan-line"></div>
-              <div class="scan-grid" id="scan-grid"></div>
-              <span class="frame-tag" id="frame-tag">lo que ve el modelo</span>
-            </div>
+  <div class="console">
+    <!-- ============================================================ 01 la foto -->
+    <section class="station" id="foto" aria-labelledby="t-foto">
+      <header class="station-head"><span class="no">01</span><h2 id="t-foto">La foto</h2><span class="hint" id="photo-hint">un ejemplo, una foto tuya o la cámara</span></header>
+      <div class="sources">
+        <div class="seg" id="source" role="group" aria-label="Cámara"></div>
+        <label class="btn">Hacer foto<input type="file" accept="image/*" capture="environment" id="shot" hidden></label>
+        <label class="btn">Subir archivo<input type="file" accept="image/*" id="file" hidden></label>
+      </div>
+      <div class="viewer" id="viewer">
+        <img id="stream" alt="Vista de la cámara" hidden>
+        <video id="video" playsinline muted hidden></video>
+        <img id="still" alt="Foto que se analiza" hidden>
+        <div class="viewer-empty" id="viewer-empty">Sin cámara. Elige un plato de ejemplo o sube una foto.</div>
+        <div class="frame" id="frame" aria-hidden="true">
+          <div class="frame-box" id="frame-box">
+            <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+            <div class="ruler" id="ruler" hidden></div>
+            <div class="scan-line"></div>
+            <div class="scan-grid" id="scan-grid"></div>
+            <span class="frame-tag" id="frame-tag">lo que ve el modelo</span>
           </div>
         </div>
-        <div class="scanner-actions">
-          <div class="model-toggle" id="model-toggle" role="group" aria-label="Modelos"></div>
-          <button class="primary" id="scan" type="button">Escanear</button>
-        </div>
-        <div class="zoom-row" id="zoom-row" hidden>
-          <span class="small muted">Acercar la cámara:</span>
-          <div class="seg" id="zoom" role="group" aria-label="Encuadre del plato de ejemplo"></div>
-          <span class="small muted">El plato es el mismo, pero parece más grande, y la masa predicha sube.</span>
-        </div>
       </div>
+      <div class="zoom-row" id="zoom-row" hidden>
+        <span class="label">Acercar la cámara</span>
+        <div class="seg" id="zoom" role="group" aria-label="Encuadre del plato de ejemplo"></div>
+        <p class="note">El plato es el mismo, pero parece más grande, y la masa que predicen los modelos sube.</p>
+      </div>
+      <div class="examples">
+        <div class="tabs" id="example-tabs" role="group" aria-label="Platos de ejemplo"></div>
+        <p class="note" id="example-text"></p>
+        <div class="thumbs" id="examples"></div>
+      </div>
+    </section>
 
-      <aside class="card results" id="results" aria-live="polite">
-        <span class="eyebrow">Resultado</span>
-        <p class="muted small" id="results-empty">Aquí aparecerán los cinco valores de cada modelo y cuánto ha tardado la placa.</p>
-        <div class="times" id="times" hidden></div>
-        <div id="results-body"></div>
-      </aside>
+    <!-- ============================================================ 02 los modelos -->
+    <section class="station" id="modelos" aria-labelledby="t-modelos">
+      <header class="station-head"><span class="no">02</span><h2 id="t-modelos">Los modelos</h2><span class="hint" id="models-hint">se cargan la primera vez que se usan</span></header>
+      <div class="presets" id="presets" role="group" aria-label="Selecciones hechas"></div>
+      <div class="model-list" id="model-list"></div>
+      <p class="note" id="model-note"></p>
+      <div class="go"><button class="primary" id="scan" type="button" disabled>Elige una foto</button></div>
+    </section>
+
+    <!-- ============================================================ 03 la lectura -->
+    <section class="station" id="lectura" aria-labelledby="t-lectura" aria-live="polite">
+      <header class="station-head"><span class="no">03</span><h2 id="t-lectura">La lectura</h2><span class="hint" id="reading-hint">lo que estima cada modelo</span></header>
+      <p class="note" id="results-empty">Aquí salen los cinco valores de cada modelo, el valor real si la foto es un ejemplo y lo que tarda esta máquina en cargar y ejecutar cada uno.</p>
+      <div class="times" id="times" hidden></div>
+      <div class="readouts" id="results-body"></div>
+    </section>
+  </div>
+
+  <!-- ============================================================ 04 la placa -->
+  <section class="station wide" id="placa" aria-labelledby="t-placa">
+    <header class="station-head"><span class="no">04</span><h2 id="t-placa">La placa</h2><span class="hint" id="board-hint">leído de la propia máquina</span></header>
+    <div class="board-grid">
+      <div class="display live" id="live"></div>
+      <div class="sheet" id="server-state"></div>
+      <div class="sheet" id="identity"></div>
     </div>
+    <div class="bench" id="bench"></div>
   </section>
 
-  <!-- ============================================================ la foto -->
-  <section class="section" id="foto" aria-labelledby="t-foto">
-    <div class="section-head">
-      <span class="eyebrow">Paso a paso</span>
-      <h2 id="t-foto">Qué le pasa <em>a la foto</em></h2>
-      <p class="lead">Lo mismo que en el entrenamiento: un recorte fijo, 224 × 224 píxeles y tres matrices de números. Se actualiza con cada escaneo.</p>
-    </div>
+  <!-- ============================================================ 05 por dentro -->
+  <section class="station wide" id="por-dentro" aria-labelledby="t-dentro">
+    <header class="station-head"><span class="no">05</span><h2 id="t-dentro">Por dentro</h2><span class="hint">qué le pasa a la foto y cómo la mira cada modelo</span></header>
+
+    <h3 class="sub">Qué le pasa a la foto</h3>
+    <p class="note wide-note">Lo mismo que en el entrenamiento: un recorte fijo, 224 × 224 píxeles y tres matrices de números. Se actualiza con cada análisis.</p>
     <ol class="steps" id="steps"></ol>
-  </section>
 
-  <!-- ============================================================ modelos -->
-  <section class="section" id="modelos" aria-labelledby="t-modelos">
-    <div class="section-head">
-      <span class="eyebrow">Por dentro</span>
-      <h2 id="t-modelos">Cómo mira <em>cada modelo</em></h2>
-      <p class="lead">Redes convolucionales, híbridas y transformers, entrenados con el mismo protocolo. Cuanto más grande, menos error y más lento. Algunos se entrenaron además con OmniFood8K o con fotos de móvil de NutritionVerse-Real.</p>
-    </div>
-    <div class="card model-table" id="model-table"></div>
-    <p class="small muted">Pulsa una fila (o un modelo en el escáner) para añadirlo o quitarlo. Debajo, el detalle de los elegidos.</p>
+    <h3 class="sub">Los modelos elegidos</h3>
+    <p class="note wide-note">Redes convolucionales, híbridas y transformers, entrenados con el mismo protocolo. Algunos se entrenaron además con OmniFood8K o con fotos de móvil de NutritionVerse-Real.</p>
     <div class="model-cards" id="model-cards"></div>
 
-    <div class="occlusion card">
+    <h3 class="sub">Qué zonas pesan en la predicción</h3>
+    <div class="occlusion">
       <div class="occlusion-head">
-        <div class="occlusion-text">
-          <h3>Qué zonas <em>pesan</em> en la predicción</h3>
-          <p class="small muted">Se tapa un cuadrado gris de 32 píxeles en cada posición y se mide cuánto baja la predicción. Cuanto más azul, más aporta esa zona. Mismo método para los tres modelos, calculado de antemano.</p>
-        </div>
+        <p class="note wide-note">Se tapa un cuadrado gris de 32 píxeles en cada posición y se mide cuánto baja la predicción. Cuanto más naranja, más aporta esa zona. Mismo método para todos los modelos, calculado de antemano en el portátil.</p>
         <div class="seg" id="occlusion-target" role="group" aria-label="Objetivo"></div>
       </div>
       <div class="occlusion-dishes" id="occlusion-dishes"></div>
@@ -104,25 +119,13 @@
     </div>
   </section>
 
-  <!-- ============================================================ platos -->
-  <section class="section" id="platos" aria-labelledby="t-platos">
-    <div class="section-head">
-      <span class="eyebrow">Con la respuesta correcta</span>
-      <h2 id="t-platos">Platos de prueba <em>de Nutrition5k</em></h2>
-      <p class="lead">Doce platos del conjunto de test, que ningún modelo vio al entrenar, ordenados por calorías. Pulsa uno para analizarlo en la placa y compararlo con lo que pesaba de verdad.</p>
-    </div>
-    <div class="dishes" id="dishes"></div>
-    <div id="dish-groups"></div>
-  </section>
-
-  <!-- ============================================================ límites -->
-  <section class="section" id="limites" aria-labelledby="t-limites">
-    <div class="section-head">
-      <span class="eyebrow">Para que funcione</span>
-      <h2 id="t-limites">Dónde acierta <em>y dónde no</em></h2>
-    </div>
+  <!-- ============================================================ 06 límites -->
+  <section class="station wide" id="limites" aria-labelledby="t-limites">
+    <header class="station-head"><span class="no">06</span><h2 id="t-limites">Límites</h2><span class="hint">dónde acierta y dónde no, medido en el trabajo</span></header>
     <div class="limits" id="limits"></div>
   </section>
+
+  <footer class="foot">Prototipo de un trabajo de fin de grado (FIB · UPC). No está validado clínicamente y no es un consejo nutricional.</footer>
 </main>
 
 <div class="tooltip" id="tooltip" role="tooltip" hidden></div>

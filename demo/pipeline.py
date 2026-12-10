@@ -25,7 +25,7 @@ UNITS = {"mass": "g", "calories": "kcal", "fat": "g", "carb": "g", "protein": "g
 SIZE = 224
 MEAN = (0.485, 0.456, 0.406)  # inside the models; used here only to draw what the network receives
 STD = (0.229, 0.224, 0.225)
-INK = (15, 35, 64)  # the web's ink colour, for the drawings
+INK = (20, 17, 13)  # the web's display colour (css --tube), for the drawings
 
 
 def input_array(square: Image.Image) -> np.ndarray:

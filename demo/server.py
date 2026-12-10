@@ -8,7 +8,8 @@ Settings are in ``config.json`` (crop of the camera frame, camera index, threads
 come from ``assets/`` (``export_models.py``); each model is loaded the first time someone uses it, and the
 ``default_models`` of ``config.json`` at start. One analysis runs at a time, so the times shown are those of the board
 alone even when several people use the page. Each analysis answers as a stream of JSON lines (the photo's steps, then
-each model as it is unloaded, loaded and run), so the page shows the times as they happen.
+each model as it is unloaded, loaded and run), so the page shows the times as they happen. ``/api/board`` gives the
+live readings of the machine (``device.Monitor``) and of this server, which the page asks for every few seconds.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 from camera import Camera
-from device import describe
+from device import Monitor, describe, identity
 from pipeline import ModelStore, open_photo, predict, prepare
 
 HERE = Path(__file__).resolve().parent
@@ -44,10 +45,26 @@ CAMERA = Camera(-1 if os.environ.get("DEMO_CAMERA") == "off" else CONFIG.get("ca
                 *CONFIG.get("camera_size", (1280, 720)))
 DISHES = {row["id"]: row for row in json.loads((ASSETS / "dishes.json").read_text())}
 LOCK = threading.Lock()
+PORT = int(os.environ.get("PORT", 8000))
+IDENTITY = identity(CONFIG, PORT)  # read once: it does not change while the server runs
+MONITOR = Monitor()
+STARTED = time.time()
+ACTIVITY = {"analyses": 0, "last": None, "now": None}  # what the server has done, for /api/board
 
 app = FastAPI(title="Nutrición desde una foto")
 app.mount("/static", StaticFiles(directory=HERE / "web"), name="static")
 app.mount("/dishes", StaticFiles(directory=ASSETS / "dishes"), name="dishes")
+
+
+@app.middleware("http")
+async def fresh_page(request, call_next):
+    """The page's own files are always checked against the board (they are small), so a phone that opened the page
+    before an update does not keep the old script. The fonts and the example photos can be cached."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith(("/static/css", "/static/js")):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.get("/")
@@ -71,6 +88,27 @@ def info():
         "crop": CONFIG.get("crop", {}),
         "crop_cm": CONFIG.get("crop_cm"),
         "device": describe(CONFIG),
+        "identity": IDENTITY,
+    }
+
+
+@app.get("/api/board")
+def board():
+    """What the machine is doing now: temperature, load, cores, memory (``device.Monitor``) and this server's own
+    state (models in memory, whether it is analysing, the last inference)."""
+    loaded = list(MODELS.loaded)
+    return {
+        **MONITOR.read(),
+        "clock": round(time.time()),  # the board's own clock (not synchronised): only to tell how long ago things were
+        "server": {
+            "uptime_s": round(time.time() - STARTED),
+            "busy": LOCK.locked(),
+            "now": ACTIVITY["now"],
+            "analyses": ACTIVITY["analyses"],
+            "last": ACTIVITY["last"],
+            "loaded": loaded,
+            "loaded_MB": round(sum(MODELS.infos[key]["onnx_MB"] for key in loaded if key in MODELS.infos), 1),
+        },
     }
 
 
@@ -137,17 +175,22 @@ def run(image: Image.Image, models: str, **extra) -> StreamingResponse:
                 for key in keys:
                     load_ms = None
                     if key not in MODELS.loaded:
+                        ACTIVITY["now"] = {"key": key, "stage": "loading"}
                         events.put({"key": key, "stage": "loading", "unloaded": MODELS.make_room(key)})
                         start = time.perf_counter()
                         MODELS.get(key)
                         load_ms = round((time.perf_counter() - start) * 1000)
+                    ACTIVITY["now"] = {"key": key, "stage": "running"}
                     events.put({"key": key, "stage": "running", "load_ms": load_ms})
-                    events.put({"key": key, "stage": "done", "load_ms": load_ms,
-                                **predict(MODELS.get(key), array, resized)})
+                    entry = predict(MODELS.get(key), array, resized)
+                    ACTIVITY["last"] = {"key": key, "ms": entry["ms"], "load_ms": load_ms, "at": round(time.time())}
+                    events.put({"key": key, "stage": "done", "load_ms": load_ms, **entry})
+                ACTIVITY["analyses"] += 1
                 events.put({"stage": "end", "loaded": list(MODELS.loaded)})
             except Exception as exc:  # e.g. not enough free memory for a model
                 events.put({"stage": "error", "detail": str(exc)})
             finally:
+                ACTIVITY["now"] = None
                 events.put(None)
 
     threading.Thread(target=work, daemon=True).start()
@@ -158,4 +201,4 @@ def run(image: Image.Image, models: str, **extra) -> StreamingResponse:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
+    uvicorn.run(app, host="0.0.0.0", port=PORT)

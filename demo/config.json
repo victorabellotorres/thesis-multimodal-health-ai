@@ -1,6 +1,7 @@
 {
   "device_label": "Arduino UNO Q",
   "device_machine": "aarch64",
+  "device_sheet": "Qualcomm Dragonwing QRB2210, cuatro núcleos Cortex-A53 (ficha de Arduino)",
   "camera": 0,
   "camera_size": [1280, 720],
   "crop": {"x": 0.5, "y": 0.5, "size": 1.0},
