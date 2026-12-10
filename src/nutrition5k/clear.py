@@ -1,3 +1,5 @@
+"""The ``clear`` command: remove the local Nutrition5k data preparation and nothing else."""
+
 from __future__ import annotations
 
 import shutil

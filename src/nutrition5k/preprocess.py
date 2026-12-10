@@ -1,3 +1,10 @@
+"""Checks on the Nutrition5k labels and grouping of the scans of one plate (``preprocess``).
+
+``label_errors`` lists the dishes whose labels are impossible or inconsistent, which are left out of train and
+validation. ``scan_groups`` joins the successive scans of one physical plate, so validation can hold out
+whole plates.
+"""
+
 from __future__ import annotations
 
 import csv

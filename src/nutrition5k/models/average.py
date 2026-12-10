@@ -1,3 +1,5 @@
+"""The baseline: predict the training mean of each target for every dish, without looking at the image."""
+
 from __future__ import annotations
 
 import math

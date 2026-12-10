@@ -5,8 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multimodal-health-ai"
 version = "0.1.0"
-description = "Reproducible data and evaluation code for a multimodal nutrition thesis"
+description = "Nutrition estimation from one food photo: a benchmark of vision models on Nutrition5k, their cost on edge devices, and LoRA and federated adaptation to other cameras"
+readme = "README.md"
 requires-python = ">=3.10"
+keywords = ["nutrition estimation", "food", "computer vision", "Nutrition5k", "edge", "quantization", "LoRA", "federated learning"]
+classifiers = [
+	"Intended Audience :: Science/Research",
+	"Programming Language :: Python :: 3",
+	"Programming Language :: Python :: 3 :: Only",
+	"Topic :: Scientific/Engineering :: Artificial Intelligence",
+	"Topic :: Scientific/Engineering :: Image Recognition",
+]
 dependencies = [
 	"pillow>=10.0",
 ]
@@ -33,6 +42,9 @@ published = [
 	"transformers>=5.0",
 	"open-clip-torch>=3.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/victorabellotorres/thesis-multimodal-health-ai"
 
 [project.scripts]
 nutrition5k = "nutrition5k.cli:main"

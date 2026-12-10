@@ -1,3 +1,10 @@
+"""Nutrition5k as this project reads it: dish records, the official overhead split and the fixed plate crop.
+
+``load_dataset`` gives the train and test dishes of the full split or of the fixed pilot, with the dishes that
+``preprocess`` excluded and the scan group of every dish. ``split_validation`` holds out whole scan groups, so
+no physical plate has scans on both sides.
+"""
+
 from __future__ import annotations
 
 import csv

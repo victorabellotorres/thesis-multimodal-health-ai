@@ -1,3 +1,5 @@
+"""Download the Nutrition5k metadata and the overhead split files from the official bucket (``fetch``)."""
+
 from __future__ import annotations
 
 import shutil

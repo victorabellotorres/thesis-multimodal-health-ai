@@ -1,3 +1,9 @@
+"""Download the overhead RGB and depth images of the dishes from the official bucket (``prepare``).
+
+Resumable: files that exist are skipped, new ones go through ``.part`` files, and a dish that fails is
+reported and retried by the next run.
+"""
+
 from __future__ import annotations
 
 import shutil

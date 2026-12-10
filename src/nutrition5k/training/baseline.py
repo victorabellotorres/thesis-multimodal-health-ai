@@ -1,3 +1,5 @@
+"""Fit the average baseline and write its predictions and metrics on test and validation."""
+
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,3 +1,10 @@
+"""The regressor shared by every experiment: a pretrained timm backbone and a regression head.
+
+``NutritionNet`` returns the five targets in the order of ``TARGET_NAMES``. It keeps the BatchNorm running
+statistics of the backbone frozen while training, and ``freeze_backbone`` sets how many of its last stages
+are fine-tuned.
+"""
+
 from __future__ import annotations
 
 import timm

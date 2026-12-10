@@ -1,3 +1,10 @@
+"""Command line of the project: ``python -m nutrition5k <command>``.
+
+Each command parses its options and calls the module that does the work: data preparation, the baseline,
+training, ONNX export and measurements on phones, the unified dataset and federated fine-tuning. Modules that
+need the training extra are imported inside their command, so the data commands run without PyTorch.
+"""
+
 from __future__ import annotations
 
 import argparse

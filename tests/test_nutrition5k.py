@@ -1,3 +1,8 @@
+"""Unit tests of the package, on small synthetic data: no dataset, no pretrained weights and no account.
+
+The classes that build a model are skipped without the training extra, and the AI Hub client is simulated.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -1165,3 +1170,28 @@ class MemoriaTest(unittest.TestCase):
         self.assertEqual(accuracy, 1.0)
         self.assertGreater(distance.iloc[0, 2], distance.iloc[0, 1])
 
+
+
+class ExplorationTest(unittest.TestCase):
+    def test_food_share_counts_the_coloured_pixels_on_the_white_plate_only(self) -> None:
+        import numpy as np
+        from PIL import Image, ImageDraw
+
+        from nutrition5k.exploration import SIZE, coloured, food_share, white_region
+
+        photo = Image.new("RGB", (SIZE, SIZE), (20, 20, 25))  # dark table
+        draw = ImageDraw.Draw(photo)
+        draw.ellipse((40, 40, 184, 184), fill=(240, 240, 240))  # white plate
+        draw.rectangle((100, 100, 131, 131), fill=(200, 40, 30))  # 32 × 32 px of red food
+        hsv = np.asarray(photo.convert("HSV"), dtype=np.float32) / 255
+        region = white_region(hsv)
+
+        self.assertTrue(coloured(hsv)[0, 0])  # the table is dark, so only the plate region keeps it out
+        self.assertFalse(region[0, 0])
+        self.assertAlmostEqual(food_share(hsv, region), 32 * 32 / SIZE ** 2, delta=0.001)
+
+    def test_ks_is_zero_for_equal_samples_and_one_for_samples_that_do_not_overlap(self) -> None:
+        from nutrition5k.exploration import ks
+
+        self.assertEqual(ks([1, 2, 3], [1, 2, 3]), 0.0)
+        self.assertEqual(ks([1, 2, 3], [10, 11]), 1.0)

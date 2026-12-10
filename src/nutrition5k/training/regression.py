@@ -1,3 +1,11 @@
+"""Training of a ``NutritionNet`` with the project's protocol; every family and experiment goes through here.
+
+``run_training`` trains one configuration (``TrainConfig``), keeps the epoch with the best validation mean
+PMAE, evaluates it on test and writes the run folder: configuration and environment, history, weights,
+predictions and metrics. ``run_seeds`` repeats it over ``SEEDS`` and summarises them; ``load_run`` and
+``predict_image`` read a finished run back.
+"""
+
 from __future__ import annotations
 
 import copy

@@ -1,3 +1,10 @@
+"""Metrics shared by every model: MAE, PMAE, RMSE and R² per target, and their mean and SD across seeds.
+
+PMAE is the MAE divided by the mean true value of the target on the evaluated split, as in the Nutrition5k
+paper; the mean PMAE is the unweighted mean over the five targets. Also the writers of the prediction and
+metric files that every run leaves.
+"""
+
 from __future__ import annotations
 
 import csv
