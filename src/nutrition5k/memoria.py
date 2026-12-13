@@ -426,6 +426,105 @@ def figure_external(model: str = "dinov2_l") -> pd.DataFrame:
     return pd.DataFrame(rows).T
 
 
+EXTERNAL_FILES = {"Nutrition5k": None, "OmniFood8K": "omni_test", "NutritionVerse-Real": "nvreal_validation"}
+
+
+def external_errors() -> pd.DataFrame:
+    """Mean PMAE of the three chosen Nutrition5k-only models (mean, lowest and highest of their three seeds) on the
+    Nutrition5k test set, the OmniFood8K test set and the NutritionVerse-Real validation photos, and of the report's
+    baseline, the constant that always predicts the Nutrition5k training mean."""
+    rows = {}
+    for model in CHOSEN:
+        for name, file in EXTERNAL_FILES.items():
+            scores = []
+            for seed in range(3):
+                run = Path(f"{RUNS[model]}-s{seed}")
+                path = (OUTPUTS / run / "evaluation.json" if file is None
+                        else EXTERNAL / run.parts[0] / run.name / f"evaluation_{file}.json")
+                scores.append(json.loads(path.read_text())["mean_pmae"])
+            rows[(NAMES[model], name)] = {"PMAE medio": np.mean(scores), "mínimo": min(scores), "máximo": max(scores)}
+    means = json.loads((OUTPUTS / "average-baseline/full/model.json").read_text())["means"]
+    sets = external("v2")
+    for name in EXTERNAL_FILES:
+        true = sets[name][1]
+        constant = pd.DataFrame({target: means[target] for target in TARGETS}, index=true.index)
+        score = mean_pmae(constant, true)
+        rows[("Predecir siempre la media", name)] = {"PMAE medio": score, "mínimo": score, "máximo": score}
+    return pd.DataFrame(rows).T
+
+
+def figure_other_cameras() -> pd.DataFrame:
+    """Mean PMAE of the three chosen models on each dataset, with the spread of the seeds and the baseline: outside
+    Nutrition5k every model errs more than always predicting the mean."""
+    style()
+    table = external_errors()
+    figure, axis = plt.subplots(figsize=(0.8 * WIDTH, 2.3), layout="constrained")
+    width = 0.26
+    for column, name in enumerate(EXTERNAL_FILES):
+        for offset, model in zip((-1, 0, 1), CHOSEN):
+            row = table.loc[(NAMES[model], name)]
+            x = column + offset * (width + 0.02)
+            axis.bar(x, row["PMAE medio"], width, color=CHOSEN[model], label=NAMES[model] if column == 0 else None)
+            axis.plot([x, x], [row["mínimo"], row["máximo"]], color=INK, linewidth=0.8)
+            axis.text(x, row["máximo"] + 1.5, f"{row['PMAE medio']:.0f}", ha="center", va="bottom", fontsize=7.5)
+        baseline = table.loc[("Predecir siempre la media", name), "PMAE medio"]
+        axis.plot([column - 0.46, column + 0.46], [baseline] * 2, color=INK, linewidth=1.2, linestyle=(0, (4, 2)),
+                  label="predecir siempre la media" if column == 0 else None)
+    axis.set_xticks(range(len(EXTERNAL_FILES)), ["Nutrition5k\n(prueba)", "OmniFood8K\n(prueba)",
+                                                 "NutritionVerse-Real\n(validación)"])
+    axis.set(ylabel="PMAE medio (%)", ylim=(0, 100))
+    axis.grid(axis="x", visible=False)
+    axis.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=4, fontsize=8, handlelength=1.6, columnspacing=1.0)
+    save(figure, "error-por-conjunto")
+    return table
+
+
+def nutrient_errors(model: str = "dinov2_s", resamples: int = 10_000, seed: int = 0) -> pd.DataFrame:
+    """PMAE of each target on the Nutrition5k test set with a 95 % bootstrap interval over whole physical plates, and
+    the MAE in the target's unit. Each dish's absolute error is first averaged over the three seeds, as in the MAE
+    table of the report, so the mean of the five PMAE is the model's mean PMAE."""
+    true, _ = metadata()
+    frames = predictions("test", [model])[model]
+    error = sum((frame - true.loc[frame.index]).abs() for frame in frames) / len(frames)
+    truth = true.loc[error.index]
+    groups = pd.read_csv(DATA / "dish_groups.csv", index_col="dish_id")["group"].loc[error.index]
+    codes, names = pd.factorize(groups)
+    draws = np.random.default_rng(seed).integers(0, len(names), size=(resamples, len(names)))
+    rows = {}
+    for target in TARGETS:
+        errors = np.bincount(codes, weights=error[target].to_numpy())[draws].sum(axis=1)
+        totals = np.bincount(codes, weights=truth[target].to_numpy())[draws].sum(axis=1)
+        low, high = np.quantile(100 * errors / totals, [0.025, 0.975])
+        rows[SPANISH[target]] = {"PMAE": 100 * error[target].sum() / truth[target].sum(), "bajo": low, "alto": high,
+                                 "MAE": error[target].mean(), "media real": truth[target].mean(),
+                                 "unidad": "kcal" if target == "total_calories" else "g"}
+    return pd.DataFrame(rows).T
+
+
+def figure_nutrient_errors(model: str = "dinov2_s") -> pd.DataFrame:
+    """PMAE of each target of one model with its 95 % interval, and the MAE in grams or kcal beside it."""
+    style()
+    table = nutrient_errors(model)
+    figure, axis = plt.subplots(figsize=(WIDTH, 1.95))
+    figure.subplots_adjust(left=0.15, right=0.6, bottom=0.24, top=0.86)
+    for y, (name, row) in enumerate(table.iterrows()):
+        axis.plot([row["bajo"], row["alto"]], [y, y], color=CHOSEN[model], linewidth=2.2, solid_capstyle="round")
+        axis.plot(row["PMAE"], y, "o", color=CHOSEN[model], markersize=6, markeredgecolor="white", markeredgewidth=1)
+        axis.text(1.03, y, f"{comma(row['PMAE'])} % ({comma(row['bajo'])}–{comma(row['alto'])})   "
+                  f"{comma(row['MAE'])} {row['unidad']} de {comma(row['media real'])} {row['unidad']}",
+                  transform=axis.get_yaxis_transform(), va="center", fontsize=7.5)
+    axis.text(1.03, -0.95, "PMAE (IC 95 %)   error medio por plato", transform=axis.get_yaxis_transform(),
+              va="center", fontsize=7.5, color=MUTED)
+    mean = table["PMAE"].mean()
+    axis.axvline(mean, color=MUTED, linewidth=0.8, linestyle=(0, (4, 2)))
+    axis.text(mean, -0.95, f"media {comma(mean)} %", ha="center", va="center", fontsize=7.5, color=MUTED)
+    axis.set_yticks(range(len(table)), [name.capitalize() for name in table.index])
+    axis.set(xlim=(0, 30), ylim=(len(table) - 0.5, -1.3), xlabel=f"PMAE en la prueba de Nutrition5k (%), {NAMES[model]}")
+    axis.grid(axis="y", visible=False)
+    save(figure, "error-por-nutriente")
+    return table
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Selection stages
 # ---------------------------------------------------------------------------------------------------------------
