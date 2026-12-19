@@ -18,7 +18,6 @@
   --hot: #ff6b3d;
   --title: "Bricolage Grotesque", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
-  --dots: "Doto", "IBM Plex Mono", ui-monospace, monospace;
   color-scheme: light;
 }
 :root[data-theme="fosforo"] {
@@ -139,7 +138,8 @@ main { max-width: 1480px; margin: 0 auto; padding: 14px 20px 110px; }
 .tabs { display: flex; flex-wrap: wrap; }
 .tabs button { margin: 0 -1px -1px 0; }
 .tabs button i { font-style: normal; opacity: 0.6; margin-left: 5px; }
-.thumbs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+/* The external sets bring a hundred photos: about three rows show and the rest scroll. */
+.thumbs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; max-height: 26rem; overflow-y: auto; }
 .thumb { padding: 0; border: 1px solid var(--line); background: var(--panel); cursor: pointer; display: grid; text-align: left; min-width: 0; }
 .thumb img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
 .thumb span { font: 500 0.62rem/1 var(--mono); padding: 4px 4px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -186,7 +186,7 @@ main { max-width: 1480px; margin: 0 auto; padding: 14px 20px 110px; }
 .cell.big { grid-column: span 3; }
 .cell .k { font: 500 0.6rem/1 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--amber-dim); display: flex; justify-content: space-between; gap: 4px; }
 .cell .k i { font-style: normal; text-transform: none; letter-spacing: 0; }
-.cell .v { font: 900 2.7rem/0.95 var(--dots); font-variation-settings: "ROND" 100; text-shadow: 0 0 10px rgba(255, 180, 42, 0.4); white-space: nowrap; }
+.cell .v { font: 600 2.7rem/0.95 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.04em; text-shadow: 0 0 10px rgba(255, 180, 42, 0.4); white-space: nowrap; }
 .cell:not(.big) .v { font-size: 1.85rem; }
 .cell .r { font: 400 0.66rem/1.2 var(--mono); color: var(--amber-dim); display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .cell .r b { font-weight: 500; color: var(--amber); }

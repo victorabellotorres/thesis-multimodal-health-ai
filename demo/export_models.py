@@ -265,15 +265,27 @@ def write_examples(models: list[dict], examples) -> None:
     path.write_text(json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
 
 
-def write_other_examples(per_set: int = 4, hard: int = 6) -> None:
+def write_other_examples(hard: int = 6) -> None:
     """Add to ``dishes.json`` examples that show the limits measured in the project, each with its ``source``: the
-    test dishes every finalist gets most wrong, and photos of the two external datasets (OmniFood8K test and
-    NutritionVerse-Real validation, evenly spaced by calories). Only the photo and the truth: no model is run here."""
+    test dishes every finalist gets most wrong, and photos of the two external datasets that no model trained on, for
+    the page to choose from: one per run of the OmniFood8K test (the photos of a run follow one another and look
+    alike) and one per dish of the NutritionVerse-Real validation, the middle one by calories. Each is the dataset's
+    own JPEG, copied as it is. Only the photo and the truth: no model is run here.
+
+    Every example also gets ``box``, the model's square in the photo the scanner shows, and, when that photo is not
+    the square itself, ``full``: the whole camera frame (``full/``), for display only. Nutrition5k and OmniFood8K are
+    cropped at a fixed square of their 640 × 480 frame (``CROP_BOX``, ``OMNI_CROP``); NV-Real photos are not cropped
+    but padded to a square, so their stored square is what the scanner shows."""
+    import shutil
+
     import pandas as pd
 
     from nutrition5k import memoria
+    from nutrition5k.dataset import CROP_BOX
+    from nutrition5k.unified import OMNI_CROP, OMNI_EVAL_CAMERA, OMNI_ROOT
 
     folder = ASSETS / "dishes"
+    (folder / "full").mkdir(exist_ok=True)
     path = ASSETS / "dishes.json"
     rows = [row for row in json.loads(path.read_text()) if row.get("source", N5K) == N5K]  # the 12 of write_examples
     true, _ = memoria.metadata()
@@ -289,13 +301,26 @@ def write_other_examples(per_set: int = 4, hard: int = 6) -> None:
     sets = {"OmniFood8K": manifest[(manifest.source == "omni") & (manifest.split == "test")],
             "NutritionVerse-Real": manifest[manifest.index.isin(validation)]}
     for source, photos in sets.items():
-        photos = photos.sort_values("total_calories").drop_duplicates("group")
-        for position in np.linspace(0.15, 0.8, per_set):
-            sample = photos.index[round(position * (len(photos) - 1))]
-            with Image.open(memoria.UNIFIED / photos.image[sample]) as image:
-                image.convert("RGB").save(folder / f"{sample}.png")
-            rows.append({"id": sample, "image": f"dishes/{sample}.png", "source": source,
+        photos = photos.sort_values("total_calories", kind="stable")
+        groups = photos.groupby("group")
+        photos = photos[groups.cumcount() == groups["group"].transform("size") // 2]
+        for sample in photos.index:
+            name = sample + Path(photos.image[sample]).suffix
+            shutil.copyfile(memoria.UNIFIED / photos.image[sample], folder / name)
+            rows.append({"id": sample, "image": f"dishes/{name}", "source": source,
                          "truth": {t: round(float(photos.loc[sample, f"total_{t}"]), 1) for t in TARGETS}})
+    for row in rows:
+        if row["id"].startswith("dish_"):  # Nutrition5k: the overhead frame, as JPEG (the model reads the PNG crop)
+            with Image.open(DATA / "imagery/realsense_overhead" / row["id"] / "rgb.png") as image:
+                image.convert("RGB").save(folder / "full" / f"{row['id']}.jpg", quality=90)
+            row.update(full=f"dishes/full/{row['id']}.jpg", box=list(CROP_BOX))
+        elif row["id"].startswith("omni_"):
+            frame = OMNI_ROOT / "8036" / row["id"].removeprefix("omni_") / f"camera_{OMNI_EVAL_CAMERA}.jpg"
+            shutil.copyfile(frame, folder / "full" / f"{row['id']}.jpg")
+            row.update(full=f"dishes/full/{row['id']}.jpg", box=list(OMNI_CROP))
+        else:
+            with Image.open(ASSETS / row["image"]) as image:
+                row["box"] = [0, 0, image.width]
     path.write_text(json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
     print(len(rows), "example dishes:", {source: sum(row.get("source", N5K) == source for row in rows)
                                          for source in (N5K, "difíciles", *sets)})

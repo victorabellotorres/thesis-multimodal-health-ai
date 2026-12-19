@@ -166,13 +166,12 @@
     if (cm) $("ruler").style.setProperty("--cm", cm);
   }
 
-  // An example analysed "closer": server.py keeps the central square of that fraction of the photo, drawn here on
-  // the whole photo so that one sees what the model received.
-  function centredBox(zoom) {
-    const media = visibleMedia();
-    if (!media) return null;
-    const side = Math.round(Math.min(media.w, media.h) * zoom);
-    return [Math.floor((media.w - side) / 2), Math.floor((media.h - side) / 2), side];
+  // Where an example's model square lies in the photo the scanner shows (``box`` of export_models.py: the crop of its
+  // dataset). "Closer" keeps the central square of that fraction of it, as server.py does.
+  function dishBox(dish, zoom = 1) {
+    const [x0, y0, side] = dish.box;
+    const s = Math.round(side * zoom);
+    return [x0 + Math.floor((side - s) / 2), y0 + Math.floor((side - s) / 2), s];
   }
 
   function setBusy(busy) {
@@ -263,7 +262,7 @@
   function showDish(dish, zoom, analysed = true) {
     state.photo = { kind: "dish", dish, zoom };
     markThumb(dish);
-    showStill(`/${dish.image}`, null);
+    showStill(`/${dish.full || dish.image}`, dishBox(dish, zoom));
     $("zoom-row").hidden = !analysed;
     $("zoom").innerHTML = ZOOMS.map(([value, text]) => `<button type="button" data-zoom="${value}" aria-pressed="${value === zoom}">${text}</button>`).join("");
     $("zoom").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => analyseDish(state.photo.dish, Number(b.dataset.zoom))));
@@ -310,7 +309,7 @@
           if (state.source === "board" && url === "/api/scan") {
             showStill(result.steps.photo, result.box);
             $("viewer").classList.add("frozen");
-          } else placeFrame(result.zoom && result.zoom < 1 ? centredBox(result.zoom) : result.box);
+          } else placeFrame(result.box);
           startTimes(event.keys);
           renderResults(result);
         } else if (event.stage === "end") {
@@ -454,6 +453,7 @@
     }
     const s = result.steps, side = result.box[2];
     const cm = state.photo && state.photo.kind === "board" ? state.info.crop_cm : null;
+    const group = state.photo && state.photo.kind === "dish" ? GROUPS.find((g) => g[0] === (state.photo.dish.source || N5K)) : null;
     const keys = Object.keys(result.models);
     const grids = keys.map((k) => {
       const m = model(k);
@@ -467,9 +467,9 @@
       `${name.toLowerCase()}: ${number(v0[t] / m0.scale[i], 3)} × ${number(m0.scale[i], 1)} = <b>${number(v0[t])} ${unit}</b>`).join("<br>");
     $("steps").innerHTML = `
       <li class="step"><h3>La foto</h3><figure><img src="${s.photo}" alt=""></figure>
-        <p>Se queda el cuadrado del centro${cm ? `, unos ${cm} × ${cm} cm de mesa` : ""}: el encuadre de las fotos de Nutrition5k.</p></li>
+        <p>${group ? group[4] : `Se queda el cuadrado del centro${cm ? `, unos ${cm} × ${cm} cm de mesa` : ""}: el encuadre de las fotos de Nutrition5k.`}</p></li>
       <li class="step"><h3>El recorte</h3><figure><img src="${s.crop}" alt=""></figure>
-        <p>${side} × ${side} píxeles de la foto original, sin deformar.</p></li>
+        <p>${side} × ${side} píxeles ${group && group[0] === "NutritionVerse-Real" ? "con la foto entera y sus bandas" : "de la foto original"}, sin deformar.</p></li>
       <li class="step"><h3>224 × 224</h3><figure><img src="${s.input}" alt=""></figure>
         <p>Se reduce con interpolación bicúbica: 50.176 píxeles, el tamaño con el que se entrenó.</p></li>
       <li class="step"><h3>Tres canales</h3><figure><div class="channels">${s.channels.map((c) => `<img src="${c}" alt="">`).join("")}
@@ -645,16 +645,18 @@
   function hideTip() { $("tooltip").hidden = true; }
 
   // ------------------------------------------------------------------ 01 example dishes, by camera
-  // [source in dishes.json, tab, what the group shows, how the reading names one of its photos]
+  // [source in dishes.json, tab, what the group shows, how the reading names one of its photos, how its photos are
+  //  framed (step «La foto»)]
+  const N5K_FRAME = "Se queda el cuadrado de 448 × 448 donde cae el plato en todas las fotos cenitales de Nutrition5k: el mismo recorte que al entrenar.";
   const GROUPS = [
     [N5K, "Nutrition5k", "Doce platos del conjunto de test, que ningún modelo vio al entrenar, ordenados por calorías.",
-      "Plato de test de Nutrition5k"],
+      "Plato de test de Nutrition5k", N5K_FRAME],
     ["difíciles", "Difíciles", "Platos de test que están entre los peores de los siete modelos comparados. En todos se quedan cortos: lo que más calorías aporta, carne o pizza, queda tapado por las hojas o no se distingue. Un modelo más grande no lo arregla, porque la foto no lo enseña.",
-      "Plato de test de Nutrition5k, de los que fallan todos los modelos"],
-    ["OmniFood8K", "Otra cámara", "OmniFood8K: otra cocina y otra cámara, con el plato más pequeño dentro del encuadre. Las raciones pesan lo mismo que en Nutrition5k, pero los modelos entrenados solo con Nutrition5k predicen la mitad de la masa. Compara con la selección «Otras cámaras».",
-      "Foto de OmniFood8K, de otra cámara"],
-    ["NutritionVerse-Real", "De móvil", "NutritionVerse-Real: fotos inclinadas hechas con un móvil. Los modelos de Nutrition5k fallan aquí más que predecir siempre lo mismo; los entrenados también con estas fotos aciertan. Compara con la selección «Otras cámaras».",
-      "Foto de móvil de NutritionVerse-Real"],
+      "Plato de test de Nutrition5k, de los que fallan todos los modelos", N5K_FRAME],
+    ["OmniFood8K", "Otra cámara", "OmniFood8K: otra cocina y otra cámara, con el plato más pequeño dentro del encuadre. Una foto de cada serie de su test, ordenadas por calorías. Las raciones pesan lo mismo que en Nutrition5k, pero los modelos entrenados solo con Nutrition5k predicen la mitad de la masa. Compara con la selección «Otras cámaras».",
+      "Foto de OmniFood8K, de otra cámara", "Se queda el cuadrado de 480 × 480 con el que se entrenó y evaluó OmniFood8K: la comida cabe entera en el 99,7 % de 300 escenas medidas."],
+    ["NutritionVerse-Real", "De móvil", "NutritionVerse-Real: fotos inclinadas hechas con un móvil, una de cada plato de validación (ningún modelo se entrenó con ellos), ordenadas por calorías. Los modelos de Nutrition5k fallan aquí más que predecir siempre lo mismo; los entrenados también con estas fotos aciertan. Compara con la selección «Otras cámaras».",
+      "Foto de móvil de NutritionVerse-Real", "No se recorta: al preparar NutritionVerse-Real, cada foto del móvil se completó con bandas negras hasta hacerla cuadrada y se redujo a 448 × 448."],
   ];
 
   function renderExamples() {

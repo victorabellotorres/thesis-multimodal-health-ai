@@ -133,9 +133,11 @@ def available_MB() -> float:
     return int(line.split()[1]) / 1024
 
 
-def prepare(photo: Image.Image, crop: dict | None = None, pictures: bool = True) -> tuple[dict, np.ndarray, Image.Image]:
+def prepare(photo: Image.Image, crop: dict | None = None, pictures: bool = True,
+            shown: tuple[Image.Image, tuple[int, int, int]] | None = None) -> tuple[dict, np.ndarray, Image.Image]:
     """The crop and model input of one photo. Returns the crop box, sizes and time (and, with ``pictures``, the steps
-    of the preprocessing as images, data URLs for the web), the input array and the 224 px image."""
+    of the preprocessing as images, data URLs for the web), the input array and the 224 px image. With ``shown``
+    (whole photo, box), ``photo`` is the square already cut from it, and the box and first picture refer to it."""
     start = time.perf_counter()
     if photo.width == photo.height:  # already a plate crop (the example dishes)
         box = (0, 0, photo.width)
@@ -145,11 +147,12 @@ def prepare(photo: Image.Image, crop: dict | None = None, pictures: bool = True)
     square = photo.crop((x0, y0, x0 + side, y0 + side))
     array = input_array(square)
     preprocess_ms = (time.perf_counter() - start) * 1000
-    result = {"box": list(box), "photo_size": [photo.width, photo.height], "preprocess_ms": round(preprocess_ms, 1)}
+    whole, box = shown or (photo, box)
+    result = {"box": list(box), "photo_size": [whole.width, whole.height], "preprocess_ms": round(preprocess_ms, 1)}
     resized = Image.fromarray((array[0].transpose(1, 2, 0) * 255).round().astype(np.uint8))
     if pictures:
         result["steps"] = {
-            "photo": data_url(framed(photo, box), quality=80, max_side=960),
+            "photo": data_url(framed(whole, box), quality=80, max_side=960),
             "crop": data_url(square, quality=85, max_side=448),
             "input": data_url(resized, png=True),
             "channels": [data_url(channel(array, c), png=True) for c in range(3)],

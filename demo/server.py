@@ -149,17 +149,23 @@ def analyse_dish(dish_id: str, models: str = Form(""), zoom: float = Form(1.0)):
     fraction of the photo, as if the camera were closer: the plate looks larger and the predicted mass rises."""
     if dish_id not in DISHES:
         raise HTTPException(404, "unknown dish")
-    with Image.open(ASSETS / DISHES[dish_id]["image"]) as image:
+    dish = DISHES[dish_id]
+    with Image.open(ASSETS / dish["image"]) as image:  # the model's square, exactly as in its dataset
         image = image.convert("RGB")
+    with Image.open(ASSETS / dish.get("full", dish["image"])) as full:  # what the scanner shows (export_models.py)
+        full = full.convert("RGB")
+    x0, y0, side = dish.get("box", (0, 0, image.width))
     if 0.3 <= zoom < 1:
         side = round(min(image.size) * zoom)
         left, top = (image.width - side) // 2, (image.height - side) // 2
         image = image.crop((left, top, left + side, top + side))
-    return run(image, models, truth=DISHES[dish_id]["truth"], zoom=zoom)
+        x0, y0 = x0 + left, y0 + top  # the square is the same size in the frame (one pixel each)
+    return run(image, models, shown=(full, (x0, y0, side)), truth=dish["truth"], zoom=zoom)
 
 
-def run(image: Image.Image, models: str, **extra) -> StreamingResponse:
-    """Analyse ``image`` with the models named in ``models`` (comma-separated; empty: the default ones). Answers JSON
+def run(image: Image.Image, models: str, shown=None, **extra) -> StreamingResponse:
+    """Analyse ``image`` with the models named in ``models`` (comma-separated; empty: the default ones). ``shown`` is
+    (whole photo, box) when ``image`` is already the model's square cut from that photo. Answers JSON
     lines: ``photo`` (the steps, the order of the models and ``extra``); for each model ``loading`` (with the models
     unloaded to make room), ``running`` and ``done`` (values, times, map); and ``end`` (the models left in memory).
     The models already in memory go first, so they are not unloaded before their turn."""
@@ -170,7 +176,7 @@ def run(image: Image.Image, models: str, **extra) -> StreamingResponse:
     def work():  # in its own thread, so it finishes (and frees LOCK) even if the page goes away
         with LOCK:
             try:
-                result, array, resized = prepare(image, CONFIG.get("crop"))
+                result, array, resized = prepare(image, CONFIG.get("crop"), shown=shown)
                 events.put({"stage": "photo", **result, **extra, "keys": keys})
                 for key in keys:
                     load_ms = None

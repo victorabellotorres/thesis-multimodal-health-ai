@@ -1,13 +1,6 @@
-/* The demonstrator's three typefaces, served by the board itself (it has no Internet). All three are under the SIL
+/* The demonstrator's two typefaces, served by the board itself (it has no Internet). Both are under the SIL
    Open Font License 1.1 (the *-LICENSE.txt files in this folder); the woff2 files are the "latin" subsets published
    by Fontsource. */
-@font-face {
-  font-family: "Doto";  /* dot matrix: the numeric readouts */
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url(Doto-latin-full-normal.woff2) format("woff2-variations");
-}
 @font-face {
   font-family: "Bricolage Grotesque";  /* titles and text */
   font-style: normal;
