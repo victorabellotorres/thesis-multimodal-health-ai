@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw
 from . import memoria as M
 from .dataset import METADATA_FILES
 from .results import OUTPUTS, TARGETS
+from .unified import NVREAL_ROOT
 
 CACHE = OUTPUTS / "memoria"
 SATURATION, DARK = 0.2, 0.35  # a pixel is coloured above this HSV saturation or below this value (extra_info.py)
@@ -123,6 +124,31 @@ def split_balance(table: pd.DataFrame) -> pd.DataFrame:
                          "KS masa": ks(part.total_mass, train.total_mass),
                          "KS kcal": ks(part.total_calories, train.total_calories)})
     return pd.DataFrame(rows).set_index(["conjunto", "parte"])
+
+
+def nvreal_foods(raw: Path = NVREAL_ROOT) -> pd.DataFrame:
+    """The foods of every photographed NutritionVerse-Real dish with their weight, one row per food, from its
+    metadata."""
+    metadata = pd.read_csv(raw / "nutritionverse_dish_metadata3.csv", index_col="dish_id")
+    metadata.index = "nvreal_dish_" + metadata.index.astype(str)
+    photographed = labels().query("source == 'nvreal'")["group"].unique()
+    return pd.concat([metadata.loc[photographed, [f"food_item_type_{slot}", f"food_weight_g_{slot}"]].set_axis(
+        ["alimento", "gramos"], axis=1) for slot in range(1, 8)]).dropna()
+
+
+def nvreal_servings(raw: Path = NVREAL_ROOT) -> pd.Series:
+    """What NutritionVerse-Real is made of: how many different foods and servings (food and weight) its photographed
+    dishes combine, and how many of the servings of validation are in no train dish."""
+    servings = nvreal_foods(raw)
+    dishes = labels().query("source == 'nvreal'").drop_duplicates("group").set_index("group")
+    mass = servings.groupby(level=0)["gramos"].sum()
+    train, validation = ({tuple(row) for row in servings[servings.index.map(dishes["split"]) == part].to_numpy()}
+                         for part in ("train", "validation"))
+    return pd.Series({
+        "platos con foto": len(dishes), "alimentos distintos": servings["alimento"].nunique(),
+        "raciones distintas (alimento y peso)": len(servings.drop_duplicates()),
+        "raciones de validación que no están en entrenamiento": len(validation - train),
+        "platos cuya masa es la suma de sus raciones": int((mass - dishes["total_mass"]).abs().lt(0.6).sum())})
 
 
 def ks(a, b) -> float:
@@ -420,10 +446,6 @@ def camera_features(count: int = 3000, root: Path = M.UNIFIED) -> dict:
 # ---------------------------------------------------------------------------------------------------------------
 
 HEIGHT = np.sqrt(3) / 2
-INGREDIENTES = {"olive oil": "aceite de oliva", "chicken": "pollo", "cheese pizza": "pizza de queso",
-                "almonds": "almendras", "scrambled eggs": "huevos revueltos", "pork": "cerdo", "beef": "ternera",
-                "bacon": "beicon", "sausage": "salchicha", "salmon": "salmón", "egg whites": "claras de huevo",
-                "pizza": "pizza", "steak": "filete", "fish": "pescado", "roasted potatoes": "patatas asadas"}
 
 
 def _triangle(axis) -> None:
@@ -442,109 +464,116 @@ def _triangle(axis) -> None:
 
 def figure_composition() -> pd.DataFrame:
     """What kind of food each dataset holds: every dish placed by the share of its energy (9-4-4) that comes from
-    fat, carbohydrate and protein, with the dataset's mean mix (white dot). In bold, next to each corner, the
-    share of dishes that take more than half of their energy from that macronutrient."""
+    fat, carbohydrate and protein, with the dataset's mean mix (white dot). Next to each corner, the share of dishes
+    that take more than half of their energy from that macronutrient."""
     M.style()
     table = dishes(labels()).dropna(subset=["share_fat"])
     summary = composition(table)
-    figure, axes = plt.subplots(1, 3, figsize=(M.WIDTH, 2.3))
+    figure, axes = plt.subplots(1, 3, figsize=(M.WIDTH, 2.35))
     for axis, (source, name) in zip(axes, M.DATASETS.items()):
         part = table[table.source == source]
         many = len(part) > 1000
         _triangle(axis)
         axis.scatter(part.share_protein + part.share_fat / 2, part.share_fat * HEIGHT, s=2 if many else 7,
-                     color=M.DATASET_COLOURS[source], alpha=0.16 if many else 0.6, linewidth=0, rasterized=True,
+                     color=M.DATASET_COLOURS[source], alpha=0.18 if many else 0.6, linewidth=0, rasterized=True,
                      zorder=2)
         centre = part[["share_fat", "share_carb", "share_protein"]].mean()
-        axis.scatter(centre.share_protein + centre.share_fat / 2, centre.share_fat * HEIGHT, s=30, color="white",
+        axis.scatter(centre.share_protein + centre.share_fat / 2, centre.share_fat * HEIGHT, s=32, color="white",
                      edgecolor=M.INK, linewidth=1.1, zorder=4)
-        axis.set_title(f"{name} · {M.thousands(len(part))} platos", loc="center", fontweight="normal")
-        for x, y, align, label, column in (
-                (0.5, HEIGHT + 0.02, "center", "grasa", "% platos > 50 % grasa"),
-                (-0.06, -0.035, "left", "carbohidratos", "% platos > 50 % carbohidratos"),
-                (1.06, -0.035, "right", "proteína", "% platos > 50 % proteína")):
-            share = f"{M.comma(summary.loc[column, name], 0)} %"
-            if label == "grasa":
-                axis.text(x, y, label, ha=align, va="bottom", fontsize=8)
-                axis.text(x + 0.17, y - 0.115, share, ha="left", va="center", fontsize=8, fontweight="bold")
-            else:
-                axis.text(x, y, label, ha=align, va="top", fontsize=8)
-                axis.text(x, y - 0.085, share, ha=align, va="top", fontsize=8, fontweight="bold")
-    figure.subplots_adjust(wspace=0.0, left=0.0, right=1.0)
+        axis.set_title(f"{name}\n{M.thousands(len(part))} platos", loc="center", linespacing=1.2)
+        for x, y, align, vertical, label, column in (
+                (0.5, HEIGHT + 0.02, "center", "bottom", "grasa", "% platos > 50 % grasa"),
+                (-0.06, -0.035, "left", "top", "carboh.", "% platos > 50 % carbohidratos"),
+                (1.06, -0.035, "right", "top", "proteína", "% platos > 50 % proteína")):
+            axis.text(x, y, f"{label} {M.comma(summary.loc[column, name], 0)} %", ha=align, va=vertical, fontsize=8.5)
+    figure.subplots_adjust(wspace=0.02, left=0.0, right=1.0)
     M.save(figure, "composicion-conjuntos")
     return summary
 
 
-def figure_ingredients(count: int = 12) -> dict:
-    """Nutrition5k, the dishes of the overhead split: how many ingredients a dish has, and the ingredients that
-    give most calories with their share of all the mass and of all the calories."""
+def figure_ingredients(count: int = 9) -> dict:
+    """Nutrition5k, the dishes of the overhead split: how many ingredients a dish has, and every ingredient by its
+    share of all the mass and of all the calories, with the ones that give most calories named."""
     M.style()
     summary = ingredient_summary(ingredient_table(), labels().query("source == 'nutrition5k'").index)
-    per_dish, table = summary["por plato"], summary["tabla"].sort_values("kcal", ascending=False).head(count)
-    figure, (left, right) = plt.subplots(1, 2, figsize=(M.WIDTH, 2.75), layout="constrained",
-                                         gridspec_kw={"width_ratios": [1, 1.2], "wspace": 0.08})
+    per_dish, table = summary["por plato"], summary["tabla"].sort_values("kcal", ascending=False)
+    figure, (left, right) = plt.subplots(1, 2, figsize=(M.WIDTH, 2.9), layout="constrained",
+                                         gridspec_kw={"width_ratios": [1, 1.35], "wspace": 0.06})
+    colour = M.DATASET_COLOURS["nutrition5k"]
     counts = per_dish.clip(upper=25).value_counts().sort_index()
-    left.bar(counts.index, 100 * counts / len(per_dish), width=0.78, color=M.BLUE)
-    left.set(xlabel="ingredientes en el plato", ylabel="% de los platos", title="(a) Platos simples y compuestos")
+    left.bar(counts.index, 100 * counts / len(per_dish), width=0.8, color=colour)
+    left.set(xlabel="ingredientes en el plato", ylabel="platos (%)", title="(a) Ingredientes por plato")
     left.set_xticks([1, 5, 10, 15, 20, 25], ["1", "5", "10", "15", "20", "25+"])
     left.grid(axis="x", visible=False)
-    single = 100 * float((per_dish == 1).mean())
-    left.text(2.2, single - 1.2, f"{M.comma(single, 0)} % con un\nsolo ingrediente", fontsize=8, va="top")
-    many = 100 * float((per_dish >= 9).mean())
-    left.text(16.5, 5.6, f"{M.comma(many, 0)} % con\nnueve o más", fontsize=8, ha="center", va="bottom")
-    rows = np.arange(count)[::-1]
-    for row, (name, values) in zip(rows, table.iterrows()):
-        right.plot([values.gramos, values.kcal], [row, row], color=M.GREY, linewidth=1.2, zorder=1)
-    right.scatter(table.gramos, rows, s=24, color="white", edgecolor=M.MUTED, linewidth=1.1, zorder=2,
-                  label="% de la masa")
-    right.scatter(table.kcal, rows, s=24, color=M.BLUE, zorder=3, label="% de las calorías")
-    right.set_yticks(rows, [INGREDIENTES.get(name, name) for name in table.index])
-    right.set(xlabel=f"% del total de los {M.thousands(summary['platos'])} platos", title="(b) Masa y calorías que aporta",
-              xlim=(0, max(table.kcal.max(), table.gramos.max()) * 1.1), ylim=(-0.7, count + 0.15))
-    right.grid(axis="y", visible=False)
-    right.tick_params(axis="y", length=0)
-    right.legend(loc="center right", bbox_to_anchor=(1.0, 0.42), handletextpad=0.1, borderaxespad=0.0)
-    oil = table.iloc[0]
-    right.text((oil.gramos + oil.kcal) / 2, rows[0] + 0.3,
-               f"en {M.thousands(oil.platos)} platos, {M.comma(oil['kcal/g'])} kcal/g", fontsize=8,
-               ha="center", va="bottom")
+    limit = 8.6
+    for density, x in ((9, 0.72), (2, 4.6), (0.5, 4.8)):  # kcal per gram: a constant density is a straight line
+        slope = density * table.gramos.sum() / (table["kcal/g"] * table.gramos).sum()
+        right.plot([0, limit], [0, slope * limit], color=M.GRID, linewidth=0.9, zorder=1)
+        right.text(x, slope * x + 0.12, f"{M.comma(density, 1 if density < 1 else 0)} kcal/g", fontsize=8, color=M.MUTED,
+                   ha="right" if density == 9 else "center", va="bottom",
+                   rotation=np.degrees(np.arctan(slope * 0.83)) if density != 9 else 78, rotation_mode="anchor")
+    named = [*table.head(count).index, "egg whites", "broccoli"]
+    rest = table.drop(index=named)
+    right.scatter(rest.gramos, rest.kcal, s=9, color=M.GREY, linewidth=0, zorder=2)
+    right.scatter(table.loc[named].gramos, table.loc[named].kcal, s=24, color=colour, edgecolor="white", linewidth=0.6,
+                  zorder=3)
+    for name in named:
+        below = name in ("sausage", "salmon", "beef")
+        side = "right" if name == "egg whites" else "left"
+        right.annotate(M.INGREDIENTES.get(name, name), (table.gramos[name], table.kcal[name]),
+                       xytext=(5 if side == "left" else 0, (-5 if below else 1) if side == "left" else 8),
+                       textcoords="offset points", fontsize=8.5, va="center", ha="left" if side == "left" else "center")
+    right.set(xlim=(0, 7), ylim=(0, limit), xlabel="parte de la masa total (%)", ylabel="parte de las calorías totales (%)",
+              title="(b) Masa y calorías de cada ingrediente")
+    right.grid(visible=False)
     M.save(figure, "ingredientes-calorias")
     return {key: value for key, value in summary.items() if key not in ("por plato", "ocultas")}
 
 
 def figure_label_quality() -> dict:
     """Are the labels coherent? (a) Declared energy over 9·fat + 4·carbohydrate + 4·protein in each dataset.
-    (b) The 5,006 Nutrition5k dishes by the sum of their ingredient grams over their mass and by their mass: the
-    dishes the rules exclude lie far from the rest, the one excluded by hand does not."""
+    (b) The 5,006 Nutrition5k dishes by the sum of their ingredient grams over their mass and by their mass, with the
+    21 excluded ones marked by the rule that catches them."""
     M.style()
     table, meta = dishes(labels()), metadata_labels()
-    figure, (left, right) = plt.subplots(1, 2, figsize=(M.WIDTH, 2.55), layout="constrained",
-                                         gridspec_kw={"width_ratios": [1, 1.1], "wspace": 0.08})
+    figure = plt.figure(figsize=(M.WIDTH, 2.75), layout="constrained")
+    grid = figure.add_gridspec(3, 2, width_ratios=[1, 1.25], wspace=0.07)
     bins = np.linspace(0.7, 1.2, 41)
-    for source, name in M.DATASETS.items():
+    axis = None
+    for row, (source, name) in enumerate(M.DATASETS.items()):
+        axis = figure.add_subplot(grid[row, 0], sharex=axis)
         ratio = table.atwater[(table.source == source) & (table.total_calories >= 20)].dropna()
         share, edges = np.histogram(ratio.clip(0.7, 1.2), bins=bins)
-        left.step(edges[:-1], 100 * share / share.sum(), where="post", color=M.DATASET_COLOURS[source], label=name)
-    left.axvline(1, color=M.INK, linewidth=0.6)
-    left.set(xlabel="kcal declaradas / kcal por 9-4-4", ylabel="% de los platos",
-             title="(a) Energía declarada y calculada", xlim=(0.7, 1.2))
-    left.legend(loc="upper left", handlelength=1.0, handletextpad=0.4, borderaxespad=0.0, fontsize=8)
+        axis.axvspan(0.9, 1.1, color=M.BAND, linewidth=0)
+        axis.bar(edges[:-1], 100 * share / share.sum(), width=np.diff(edges), align="edge",
+                 color=M.DATASET_COLOURS[source], linewidth=0)
+        axis.text(0.705, 0.94, name, transform=axis.get_xaxis_transform(), va="top", fontsize=8.5)
+        axis.set(xlim=(0.7, 1.2), yticks=[])
+        axis.spines["left"].set_visible(False)
+        axis.grid(visible=False)
+        axis.tick_params(axis="x", labelbottom=row == 2)
+        axis.xaxis.set_major_formatter(lambda value, _: M.comma(value))
+        if row == 0:
+            axis.set_title("(a) Calorías declaradas y calculadas")
+    axis.set_xlabel("kcal declaradas / kcal calculadas")
+    right = figure.add_subplot(grid[:, 1])
     kept = meta[meta.motivo == ""]
-    rules = meta[(meta.motivo != "") & ~meta.motivo.str.startswith("images")]
-    manual = meta[meta.motivo.str.startswith("images")]
+    manual = meta.motivo.str.startswith("images")
+    heavy = meta.motivo.str.contains("an ingredient over 1500 g") & ~meta.motivo.str.contains("differ")
+    sums = (meta.motivo != "") & ~manual & ~heavy
     right.scatter(kept.gramos, kept.total_mass, s=3, color=M.GREY, alpha=0.35, linewidth=0, rasterized=True)
-    right.scatter(rules.gramos, rules.total_mass, s=20, color=M.RED, marker="x", linewidth=1.1)
-    right.scatter(manual.gramos, manual.total_mass, s=36, facecolor="none", edgecolor=M.RED, linewidth=1.2, zorder=3)
-    right.set(xscale="log", yscale="log", xlabel="gramos de los ingredientes / masa del plato",
-              ylabel="masa del plato (g)", title="(b) Los 21 platos excluidos", xlim=(0.008, 200), ylim=(0.7, 20000))
+    for mask, marker, label in ((sums, "x", "la suma no cuadra"), (heavy, "^", "un ingrediente de más de 1.500 g"),
+                                (manual, "o", "a mano (la foto no es comida)")):
+        part = meta[mask]
+        face = {} if marker == "x" else {"facecolor": "white"}
+        right.scatter(part.gramos, part.total_mass, s=26, marker=marker, zorder=3, linewidth=1.2, label=f"{label}: {len(part)}",
+                      **({"color": M.INK} if marker == "x" else {"edgecolor": M.INK, **face}))
+    right.set(xscale="log", yscale="log", xlabel="suma de los ingredientes / masa del plato",
+              ylabel="masa del plato (g)", title="(b) Platos excluidos de Nutrition5k", xlim=(0.008, 200), ylim=(0.7, 200000))
     right.set_xticks([0.01, 0.1, 1, 10, 100], ["0,01", "0,1", "1", "10", "100"])
     right.set_yticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1.000", "10.000"])
     right.minorticks_off()
-    right.text(1.35, 1.6, f"{M.thousands(len(kept))} platos\nque se quedan", fontsize=8, color=M.MUTED, va="center")
-    right.text(11, 600, f"{len(rules)} excluidos\npor las reglas", fontsize=8, va="center")
-    right.annotate("1 excluido a mano\n(la foto no es comida)", (manual.gramos.iloc[0], manual.total_mass.iloc[0]),
-                   (0.012, 25), fontsize=8, va="center",
-                   arrowprops={"arrowstyle": "-", "color": M.MUTED, "linewidth": 0.6, "shrinkB": 3})
+    right.legend(loc="upper left", handletextpad=0.1, borderaxespad=0.1, labelspacing=0.3, fontsize=8.5)
     M.save(figure, "calidad-etiquetas")
     return {"coherencia": consistency(labels()), "excluidos": meta[meta.motivo != ""]}
 
@@ -657,54 +686,51 @@ def simple_cues() -> pd.DataFrame:
 
 
 def figure_apparent_size(points: int = 1200) -> pd.DataFrame:
-    """The same share of the frame is not the same food in the three cameras: true mass against the share of the
-    frame that is food, and what a rule that only reads that share (fitted on Nutrition5k) and the trained model
-    predict in each dataset."""
+    """The same share of the frame is not the same food in the three cameras: (a) true mass against the share of the
+    frame that is food; (b) predicted over true mass as the centre of the photo is cropped, for DINOv2-S, and what a
+    rule that only reads the food area (fitted on Nutrition5k) predicts on the uncropped photos."""
     M.style()
     photos, table = sized_photos(), apparent_size()
-    figure, (left, right) = plt.subplots(1, 2, figsize=(M.WIDTH, 2.85), layout="constrained",
-                                         gridspec_kw={"width_ratios": [1.5, 1], "wspace": 0.06})
+    figure, (left, right) = plt.subplots(1, 2, figsize=(M.WIDTH, 2.95), layout="constrained",
+                                         gridspec_kw={"width_ratios": [1.25, 1], "wspace": 0.05})
     for source, name in M.DATASETS.items():
-        part = photos[photos.source == source]
+        part, colour = photos[photos.source == source], M.DATASET_COLOURS[source]
         drawn = part.sample(min(points, len(part)), random_state=0)
-        left.scatter(100 * drawn.comida, drawn.total_mass, s=3, color=M.DATASET_COLOURS[source], alpha=0.3,
-                     linewidth=0, rasterized=True)
+        left.scatter(100 * drawn.comida, drawn.total_mass, s=3.5, color=colour, alpha=0.28, linewidth=0, rasterized=True)
         slope, intercept, _ = _log_fit(part.comida, part.total_mass)
         x = np.quantile(part.comida, [0.02, 0.98])
-        left.plot(100 * x, np.exp(intercept + slope * np.log(x)), color="white", linewidth=3.4, zorder=3)
-        left.plot(100 * x, np.exp(intercept + slope * np.log(x)), color=M.DATASET_COLOURS[source], linewidth=1.7, zorder=4)
-    left.set(xscale="log", yscale="log", xlabel="parte del encuadre que es comida (%)", ylabel="masa real (g)",
-             title="(a) El mismo tamaño, distinta ración", xlim=(0.5, 100), ylim=(8, 3000))
+        left.plot(100 * x, np.exp(intercept + slope * np.log(x)), color="white", linewidth=3.6, zorder=3)
+        left.plot(100 * x, np.exp(intercept + slope * np.log(x)), color=colour, linewidth=1.8, zorder=4, label=name)
+    left.set(xscale="log", yscale="log", xlabel="parte de la foto ocupada por la comida (%)", ylabel="masa real (g)",
+             title="(a) Tamaño en la foto y masa real", xlim=(0.5, 100), ylim=(8, 6500))
     left.set_xticks([1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
     left.set_yticks([10, 30, 100, 300, 1000, 3000], ["10", "30", "100", "300", "1.000", "3.000"])
     left.minorticks_off()
-    for source, (x, y, align) in {"nutrition5k": (24, 30, "left"), "omni": (2.9, 62, "right"),
-                                  "nvreal": (1.05, 340, "left")}.items():
-        left.text(x, y, M.DATASETS[source], ha=align, va="center", fontsize=8.5,
-                  bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 1.2})
-    names = list(M.DATASETS.values())
-    rows = np.arange(len(names))[::-1]
-    for row, name in zip(rows, names):
-        rule, model = table.loc["regla del área: masa predicha / real", name], table.loc["modelo: masa predicha / real", name]
-        colour = M.DATASET_COLOURS[{value: key for key, value in M.DATASETS.items()}[name]]
-        right.plot([rule, model], [row, row], color=M.GREY, linewidth=1.2, zorder=1)
-        right.scatter(rule, row, s=34, color="white", edgecolor=colour, linewidth=1.4, zorder=2)
-        right.scatter(model, row, s=34, color=colour, zorder=3)
-        right.text(rule, row + 0.17, M.comma(rule, 2), ha="center", va="bottom", fontsize=8)
-        right.text(model, row - 0.17, M.comma(model, 2), ha="center", va="top", fontsize=8)
-        right.text(0.135, row + 0.46, name, ha="left", va="center", fontsize=8.5)
-    right.axvline(1, color=M.INK, linewidth=0.6)
-    right.set(xscale="log", xlim=(0.13, 1.3), ylim=(-0.75, len(names) - 0.25), xlabel="masa predicha / real",
-              title="(b) Lo que predice el tamaño")
-    right.set_xticks([0.2, 0.3, 0.5, 1], ["0,2", "0,3", "0,5", "1"])
-    right.set_yticks([])
+    left.legend(loc="upper left", handlelength=1.4, borderaxespad=0.1, labelspacing=0.3)
+
+    sweep, chosen = M.zoom_sweep(), M.reframed()
+    sweep = sweep[sweep.parte == "informa"]
+    right.axhline(1, color=M.INK, linewidth=0.7)
+    for source, name in M.DATASETS.items():
+        part, colour = sweep[sweep.conjunto == name], M.DATASET_COLOURS[source]
+        right.plot(1 / part.zoom, part["masa predicha / real"], color=colour, marker="o", markersize=3.4, zorder=2)
+        best = part[part.zoom == chosen.loc[name, "zoom elegido"]]
+        right.scatter(1 / best.zoom, best["masa predicha / real"], s=75, facecolor="none", edgecolor=M.INK, linewidth=0.9,
+                      zorder=3)
+        right.scatter(0.93, table.loc["regla del área: masa predicha / real", name], s=26, marker="D", color="white",
+                      edgecolor=colour, linewidth=1.3, zorder=3)
+    right.set(xscale="log", yscale="log", xlabel="aumento de la foto (recorte central)", ylabel="masa predicha / masa real",
+              title="(b) Masa predicha al ampliar", xlim=(0.86, 3.7), ylim=(0.13, 3.2))
+    right.set_xticks([1, 1.54, 2, 2.5, 3.33], ["×1", "×1,5", "×2", "×2,5", "×3,3"])
+    right.set_yticks([0.25, 0.5, 1, 2], ["0,25", "0,5", "1", "2"])
     right.minorticks_off()
-    right.grid(axis="y", visible=False)
-    right.spines["left"].set_visible(False)
-    right.scatter([], [], s=34, color="white", edgecolor=M.MUTED, linewidth=1.4, label="regla del área")
-    right.scatter([], [], s=34, color=M.MUTED, label="DINOv2-S")
-    right.legend(loc="lower left", bbox_to_anchor=(0.0, -0.02), handletextpad=0.1, borderaxespad=0.0, fontsize=8,
-                 ncols=2, columnspacing=0.8)
+    handles = [plt.Line2D([], [], marker="o", markersize=3.4, color=M.MUTED),
+               plt.Line2D([], [], marker="D", linestyle="", markersize=4.6, color="white", markeredgecolor=M.MUTED,
+                          markeredgewidth=1.3),
+               plt.Line2D([], [], marker="o", linestyle="", markersize=8, color="none", markeredgecolor=M.INK,
+                          markeredgewidth=0.9)]
+    right.legend(handles, ["DINOv2-S", "regla del área", "aumento elegido"], loc="lower right", handlelength=1.4,
+                 borderaxespad=0.1, labelspacing=0.3)
     M.save(figure, "tamano-aparente")
     return table
 
@@ -783,12 +809,12 @@ def figure_camera_map() -> dict:
     for name, (part, horizontal, vertical) in places.items():
         x = part.x.quantile(0.02) if horizontal == "left" else part.x.quantile(0.98)
         y = part.y.max() + 0.02 * span if vertical == "bottom" else part.y.min() - 0.02 * span
-        left.text(x, y, name, ha=horizontal, va=vertical, fontsize=8)
-    left.set_title("(a) Cada cámara, una isla")
+        left.text(x, y, name, ha=horizontal, va=vertical, fontsize=8.5)
+    left.set_title("(a) Por conjunto de datos")
     ramp = LinearSegmentedColormap.from_list("masa", ["#dcdcdc", "#8c8c8c", M.INK])
     shade = right.scatter(order.x, order.y, s=2.2, c=np.log10(order.total_mass.clip(20, 1500)), cmap=ramp,
                           linewidth=0, rasterized=True)
-    right.set_title("(b) La masa real del plato")
+    right.set_title("(b) Por masa real del plato")
     bar = figure.colorbar(shade, ax=right, shrink=0.6, pad=0.02, aspect=18, ticks=np.log10([20, 50, 150, 500, 1500]))
     bar.ax.set_yticklabels(["20 g", "50 g", "150 g", "500 g", "1.500 g"])
     bar.ax.tick_params(length=0)

@@ -1,4 +1,4 @@
-// Demostrador: 01 la foto, 02 los modelos, 03 la lectura, 04 la placa, 05 por dentro y 06 límites.
+// Demostrador de análisis nutricional en la placa.
 // Habla con server.py (/api/info, /api/dishes, /api/board, /api/scan, /api/analyse, /api/dish/<id>).
 (() => {
   "use strict";
@@ -20,7 +20,7 @@
     if (seconds < 172800) return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`;
     return `${Math.floor(seconds / 86400)} d ${Math.round((seconds % 86400) / 3600)} h`;
   };
-  const narrow = () => window.matchMedia("(max-width: 759px)").matches;
+  const narrow = () => window.matchMedia("(max-width: 900px)").matches;
 
   // Training data of each model (models.json "data"): the short tag shown next to its name.
   const N5K = "Nutrition5k";
@@ -32,34 +32,80 @@
 
   const state = {
     info: null, dishes: [], selected: new Set(), source: null, photo: null, box: null, last: null, busy: false,
-    occTarget: "calories", occDish: null, group: N5K, board: null, boardAt: 0, history: [],
+    occTarget: "calories", occDish: null, group: N5K, board: null, history: [],
   };
 
-  init();
+  const icon = (id) => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
 
-  async function init() {
-    setTheme(recall("tema") || "papel");
-    $("theme").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "papel" ? "fosforo" : "papel"));
-    const [info, dishes] = await Promise.all([fetch("/api/info").then((r) => r.json()), fetch("/api/dishes").then((r) => r.json())]);
-    state.info = info;
-    state.dishes = dishes;
-    $("device-label").textContent = `demostrador · ${info.device.label}`;
-    (info.default_models || []).forEach((key) => state.selected.add(key));
-    if (!state.selected.size && info.models.length) state.selected.add(info.models[0].key);
-    renderSources();
-    renderPresets();
-    renderModelList();
-    renderModelCards();
-    renderOcclusion();
-    renderExamples();
-    renderLimits();
-    renderSteps(null);
-    renderIdentity();
-    renderBench();
+  function navigate() {
+    const hash = location.hash.slice(1);
+    const page = ["limites", "por-dentro"].includes(hash) ? "metodo"
+      : ["placa", "metodo", "modelos"].includes(hash) ? hash : "analisis";
+    document.querySelectorAll("main > section").forEach((section) => { section.hidden = section.id !== page; });
+    document.querySelectorAll("nav a").forEach((a) => {
+      if (a.hash === "#" + page) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    });
+    if (hash === "limites") {
+      $("limites").open = true;
+      $("limites").scrollIntoView();
+    } else window.scrollTo(0, 0);
+    if (page === "analisis") placeFrame();
+    if (page === "placa") drawBoard();
+  }
+
+  function connectControls() {
+    window.addEventListener("hashchange", navigate);
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      if (button.hasAttribute("data-close")) button.closest("dialog").close();
+      if (button.dataset.file) {
+        button.closest("dialog")?.close();
+        $(button.dataset.file).click();
+      }
+      if (button.dataset.open) {
+        if (button.dataset.open === "gallery") {
+          showGroup(state.photo?.dish?.source || (state.photo?.dish ? N5K : state.group));
+        }
+        if (button.id === "see-times") $("timing-panel").open = true;
+        $(button.dataset.open).showModal();
+      }
+    });
+    $("expand-photo").onclick = () => {
+      $("large-photo").src = $("still").src;
+      $("photo-panel").showModal();
+    };
+    $("photo-panel").onclose = () => $("large-photo").removeAttribute("src");
     $("scan").addEventListener("click", primary);
     $("file").addEventListener("change", onFile);
     $("shot").addEventListener("change", onFile);
     window.addEventListener("resize", () => placeFrame());
+  }
+
+  async function init() {
+    setTheme(recall("tema") || "papel");
+    $("theme").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "papel" ? "fosforo" : "papel"));
+    const [info, dishes] = await Promise.all(["info", "dishes"].map(async (path) => {
+      const response = await fetch("/api/" + path);
+      if (!response.ok) throw new Error(response.statusText);
+      return response.json();
+    }));
+    state.info = info;
+    state.dishes = dishes;
+    $("device-label").textContent = info.device.label;
+    $("board-hint").textContent = info.device.label;
+    (info.default_models || []).forEach((key) => state.selected.add(key));
+    if (!state.selected.size && info.models.length) state.selected.add(info.models[0].key);
+    connectControls();
+    renderSources();
+    renderPresets();
+    renderModelList();
+    renderOcclusion();
+    renderExamples();
+    renderIdentity();
+    renderBench();
+    navigate();
     if (info.camera) useSource("board");
     else previewExample();
     pollBoard();
@@ -72,11 +118,11 @@
   function setTheme(theme) {
     document.documentElement.dataset.theme = theme;
     $("theme").setAttribute("aria-pressed", String(theme === "fosforo"));
-    $("theme").textContent = theme === "fosforo" ? "Papel" : "Fósforo";
+    $("theme").innerHTML = icon(theme === "fosforo" ? "sun" : "moon");
     try { localStorage.setItem("tema", theme); } catch (error) { /* private window: the choice lasts this visit */ }
   }
 
-  // ------------------------------------------------------------------ 01 sources and scanner frame
+  // sources and scanner frame
   function canUseDeviceCamera() { return Boolean(navigator.mediaDevices && window.isSecureContext); }
 
   function renderSources() {
@@ -88,14 +134,20 @@
     const usable = options.filter(([, , ok]) => ok);
     $("source").hidden = !usable.length;
     $("source").innerHTML = usable.map(([key, text]) => `<button type="button" data-source="${key}" aria-pressed="false">${text}</button>`).join("");
-    $("source").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => useSource(b.dataset.source)));
-    $("photo-hint").textContent = state.info.camera ? "la cámara de la placa, un ejemplo o una foto tuya" : "sin cámara en la placa: un ejemplo o una foto tuya";
+    $("source").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { $("cameras").close(); useSource(b.dataset.source); }));
+    $("photo-hint").textContent = state.info.camera ? "Centra el plato y toma la foto desde arriba." : "La placa no tiene cámara disponible. Puedes usar la de tu dispositivo.";
   }
 
   async function useSource(source) {
+    if (state.busy) return;
     state.source = source;
     state.box = null;
     state.photo = source ? { kind: source } : null;
+    resetReading();
+    $("origin").hidden = !source;
+    $("origin").textContent = source === "board" ? "Cámara de la placa" : "Cámara del dispositivo";
+    $("expand-photo").hidden = true;
+    $("frame").hidden = true;
     $("source").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.source === source)));
     markThumb(null);
     $("zoom-row").hidden = true;
@@ -104,24 +156,29 @@
     video.hidden = source !== "device";
     $("still").hidden = true;
     $("viewer-empty").hidden = Boolean(source);
-    $("viewer").classList.remove("frozen", "still");
     if (source === "board") {
       stream.onload = () => placeFrame();
       stream.src = "/api/stream";
     } else stream.removeAttribute("src");
+    if (video.srcObject) {
+      video.srcObject.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    }
     if (source === "device") {
       try {
-        video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 1280 } });
+        syncPrimary();
+        const media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 1280 } });
+        if (state.source !== "device") return media.getTracks().forEach((track) => track.stop());
+        video.srcObject = media;
         await video.play();
-        video.onloadedmetadata = () => placeFrame();
+        placeFrame();
       } catch (error) {
+        if (state.source !== "device") return;
+        video.hidden = true;
         $("viewer-empty").hidden = false;
         $("viewer-empty").textContent = "No se ha podido abrir la cámara de este dispositivo.";
         state.photo = null;
       }
-    } else if (video.srcObject) {
-      video.srcObject.getTracks().forEach((t) => t.stop());
-      video.srcObject = null;
     }
     syncPrimary();
     setTimeout(placeFrame, 300);
@@ -161,7 +218,7 @@
     Object.assign(frame.style, { left: `${left + x0 * scale}px`, top: `${top + y0 * scale}px`, width: `${side * scale}px`, height: `${side * scale}px` });
     // Only the board's camera is at the calibrated height, so only there the square has a size in centimetres.
     const cm = state.photo && state.photo.kind === "board" ? state.info.crop_cm : null;
-    $("frame-tag").textContent = cm ? `lo que ve el modelo · ${cm} × ${cm} cm` : "lo que ve el modelo";
+    $("frame-tag").textContent = cm ? `${cm} × ${cm} cm` : "";
     $("ruler").hidden = !cm;
     if (cm) $("ruler").style.setProperty("--cm", cm);
   }
@@ -176,9 +233,12 @@
 
   function setBusy(busy) {
     state.busy = busy;
+    document.querySelectorAll(".actions button, #shortcuts button, .gallery-head button, #zoom-row, .model-row, #presets button").forEach((button) => { button.disabled = busy; });
+    if (!busy) $("running").hidden = true;
+    const count = Object.keys(state.last?.models || {}).length;
+    $("status").textContent = busy ? "Analizando la foto" : count ? `Análisis terminado. Resultados disponibles para ${count} de ${state.selected.size} modelos.` : "";
     window.__demoBusy = busy;
     $("viewer").classList.toggle("busy", busy);
-    $("scan").classList.toggle("busy", busy);
     syncPrimary();
     const vit = [...state.selected].some((k) => model(k)?.kind === "vit");
     const n = vit ? 16 : 7;
@@ -192,10 +252,11 @@
     const still = $("still");
     state.box = null;
     still.onload = () => placeFrame(box);
+    if (still.src.startsWith("blob:")) URL.revokeObjectURL(still.src);
+    $("expand-photo").hidden = false;
+    $("frame").hidden = true;
     still.src = url;
     still.hidden = false;
-    $("viewer").classList.add("still");
-    $("viewer").classList.remove("frozen");
     $("stream").hidden = true;
     $("video").hidden = true;
     $("viewer-empty").hidden = true;
@@ -203,18 +264,18 @@
 
   // The one action of the page: analyse the photo that is in the viewer with the models that are switched on.
   function syncPrimary() {
-    const n = state.selected.size, photo = state.photo, button = $("scan");
-    button.disabled = state.busy || !photo;
-    if (state.busy) button.textContent = "Analizando…";
-    else if (!photo) button.textContent = "Elige una foto";
-    else button.textContent = `${photo.kind === "board" || photo.kind === "device" ? "Escanear" : "Analizar"} · ${n} modelo${n > 1 ? "s" : ""}`;
+    const photo = state.photo, button = $("scan");
+    const camera = photo?.kind === "board" || photo?.kind === "device";
+    button.disabled = state.busy || !photo || (photo.kind === "device" && !$("video").videoWidth);
+    button.querySelector("span").textContent = state.busy ? "Analizando…" : !photo ? "Elige una foto"
+      : camera ? "Capturar y analizar" : state.last ? "Volver a analizar" : "Analizar plato";
   }
 
   function primary() {
     const photo = state.photo;
     if (state.busy || !photo) return;
     if (photo.kind === "dish") analyseDish(photo.dish, photo.zoom);
-    else if (photo.kind === "file") analyseFile(photo.file);
+    else if (photo.kind === "file") analyseFile(photo.file, photo.origin);
     else scan();
   }
 
@@ -228,12 +289,15 @@
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       canvas.getContext("2d").drawImage(video, 0, 0);
-      showStill(canvas.toDataURL("image/jpeg", 0.9));
       setBusy(true);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
-      const data = formData();
-      data.append("photo", blob, "camara.jpg");
-      await request("/api/analyse", data);
+      setBusy(false);
+      if (!blob) {
+        $("error").hidden = false;
+        $("error").textContent = "No se ha podido capturar la foto.";
+        return;
+      }
+      await analyseFile(new File([blob], "camara.jpg", { type: blob.type }), "Foto de la cámara");
     }
   }
 
@@ -244,12 +308,14 @@
     analyseFile(file);
   }
 
-  async function analyseFile(file) {
+  async function analyseFile(file, origin = "Foto subida") {
     if (state.busy) return;
     if (state.source) await useSource(null);
-    state.photo = { kind: "file", file };
+    state.photo = { kind: "file", file, origin };
     markThumb(null);
     $("zoom-row").hidden = true;
+    $("origin").hidden = false;
+    $("origin").textContent = origin;
     showStill(URL.createObjectURL(file));
     setBusy(true);
     const data = formData();
@@ -258,14 +324,17 @@
   }
 
   // An example dish can be analysed again as if the camera were closer (server.py crops its centre).
-  const ZOOMS = [[1, "como está"], [0.8, "25 % más cerca"], [0.65, "50 % más cerca"], [0.5, "el doble de cerca"]];
-  function showDish(dish, zoom, analysed = true) {
+  const ZOOMS = [[1, "Original"], [0.8, "1,25×"], [0.65, "1,54×"], [0.5, "2×"]];
+  function showDish(dish, zoom) {
     state.photo = { kind: "dish", dish, zoom };
     markThumb(dish);
     showStill(`/${dish.full || dish.image}`, dishBox(dish, zoom));
-    $("zoom-row").hidden = !analysed;
+    $("origin").hidden = false;
+    $("origin").textContent = dish.source === "difíciles" ? "Nutrition5k · Difícil" : dish.source || N5K;
+    $("zoom-row").hidden = false;
+    $("factor").textContent = zoom === 1 ? "1×" : ZOOMS.find(([z]) => z === zoom)[1];
     $("zoom").innerHTML = ZOOMS.map(([value, text]) => `<button type="button" data-zoom="${value}" aria-pressed="${value === zoom}">${text}</button>`).join("");
-    $("zoom").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => analyseDish(state.photo.dish, Number(b.dataset.zoom))));
+    $("zoom").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { $("zoom-panel").close(); analyseDish(state.photo.dish, Number(b.dataset.zoom)); }));
   }
 
   async function analyseDish(dish, zoom = 1) {
@@ -280,10 +349,9 @@
 
   // With no camera the viewer starts with an example in place, so the first press already gives a reading.
   function previewExample() {
-    const first = state.dishes.filter((d) => (d.source || N5K) === N5K);
-    const dish = first[Math.floor(first.length / 2)] || state.dishes[0];
-    if (!dish) return syncPrimary();
-    showDish(dish, 1, false);
+    const dish = state.dishes[$("shortcuts").firstElementChild?.dataset.dish] || state.dishes[0];
+    if (dish) showDish(dish, 1);
+    resetReading();
     syncPrimary();
   }
 
@@ -295,8 +363,8 @@
 
   // server.py answers one JSON line per event: the photo, then loading / running / done for each model, then the end.
   async function request(url, data) {
-    if (narrow()) $("lectura").scrollIntoView({ behavior: "smooth", block: "start" });
-    $("results-body").innerHTML = "";
+    resetReading();
+    if (narrow()) $("lectura").scrollIntoView({ block: "center" });
     try {
       const response = await fetch(url, { method: "POST", body: data });
       if (!response.ok) throw new Error((await response.json()).detail || response.statusText);
@@ -308,10 +376,8 @@
           state.last = result;
           if (state.source === "board" && url === "/api/scan") {
             showStill(result.steps.photo, result.box);
-            $("viewer").classList.add("frozen");
           } else placeFrame(result.box);
           startTimes(event.keys);
-          renderResults(result);
         } else if (event.stage === "end") {
           times.loaded = event.loaded;
         } else {
@@ -319,13 +385,15 @@
           if (event.stage === "done") {
             const { key, stage, ...entry } = event;
             result.models[key] = entry;
-            renderResults(result);
+            renderResults(result, $("reading-model")?.value);
             renderSteps(result);
           }
         }
       }
     } catch (error) {
-      $("results-body").insertAdjacentHTML("beforeend", `<p class="fail">No se ha podido analizar: ${esc(error.message)}</p>`);
+      $("comparison").close();
+      $("error").hidden = false;
+      $("error").textContent = "No se ha podido completar el análisis. " + error.message;
     } finally {
       stopTimes();
       setBusy(false);
@@ -351,7 +419,6 @@
   function startTimes(keys) {
     Object.assign(times, { start: performance.now(), end: null, loaded: null,
       rows: keys.map((key) => ({ key, stage: "waiting", since: 0, load: null, run: null, unloaded: [] })) });
-    $("results-empty").hidden = true;
     clearInterval(times.timer);
     times.timer = setInterval(drawTimes, 100);
     drawTimes();
@@ -376,6 +443,11 @@
   function drawTimes() {
     if (!times.rows.length) return;
     const now = times.end ?? performance.now();
+    const current = times.rows.find((row) => ["running", "loading"].includes(row.stage));
+    if (current && !times.end) {
+      $("running").hidden = false;
+      $("progress").textContent = `${current.stage === "loading" ? "Cargando" : "Ejecutando"} ${label(model(current.key))} · ${ms(now - times.start)}`;
+    }
     const spans = times.rows.map((r) => ({
       load: r.stage === "loading" ? now - r.since : r.load || 0,
       run: r.stage === "running" ? now - r.since : r.run || 0,
@@ -400,10 +472,11 @@
     $("times").innerHTML = `<div class="times-head"><span class="label">Tiempos en ${esc(state.info.device.label)}</span>
         <span class="clock num">${ms(now - times.start)}</span></div>
       <div class="times-key"><span><i class="load"></i>carga del modelo</span><span><i class="run"></i>inferencia</span></div>
-      ${rows}${loaded}`;
+      ${rows}${loaded}
+      <p class="note">Foto de ${state.last.photo_size.join(" × ")} px · Preparación en ${ms(state.last.preprocess_ms)}</p>`;
   }
 
-  // ------------------------------------------------------------------ 03 the reading
+  // the reading
   function model(key) { return state.info.models.find((m) => m.key === key); }
 
   function describePhoto(result) {
@@ -413,39 +486,92 @@
       const closer = result.zoom && result.zoom < 1 ? ` Cámara acercada: solo el ${Math.round(result.zoom * 100)} % central.` : "";
       return `<b>${group ? group[3] : "Plato de ejemplo"}.</b> Se conoce su valor real.${closer}`;
     }
-    return `<b>${photo.kind === "file" ? "Foto subida" : "Foto de la cámara"}.</b> No hay valor real con el que comparar.`;
+    return `<b>${photo.origin || "Foto de la cámara"}.</b> No hay valor real con el que comparar.`;
   }
 
-  function renderResults(result) {
-    $("results-empty").hidden = true;
-    const truth = result.truth, dense = (result.keys || []).length > 2;
-    const blocks = Object.entries(result.models).map(([key, r]) => {
-      const m = model(key);
-      const cells = TARGETS.map(([t, long, unit], i) => {
-        const name = (dense || narrow()) && t === "carb" ? "Carboh." : long;
-        const typical = m.results.test_mae[t];
-        let under = `<span>${i < 2 ? "error medio en test" : "en test"}</span><b>± ${number(typical)}</b>`;
-        if (truth) {
-          const error = r.values[t] - truth[t];
-          under = `<span>real ${number(truth[t])}</span><b class="${Math.abs(error) > typical ? "far" : ""}">${error >= 0 ? "+" : "−"}${number(Math.abs(error))}</b>`;
-        }
-        return `<div class="cell ${i < 2 ? "big" : ""}"><span class="k">${name}<i>${unit}</i></span>
-          <span class="v">${number(r.values[t])}</span><span class="r num">${under}</span></div>`;
+  // Keep the five values together. The ring compares grams, not energy or total dish mass.
+  function renderResults(result, key = null) {
+    const keys = Object.keys(result?.models || {});
+    const truth = result?.truth || state.photo?.dish?.truth;
+    const active = key ?? keys[0];
+    const entry = result?.models[active];
+    const values = entry?.values || truth;
+    const title = entry ? "Estimación nutricional" : truth ? "Valores de referencia" : "Resumen nutricional";
+    const compare = keys.length > 1 || truth;
+    const choices = keys.map((k) => [k, label(model(k))]);
+    if (truth) choices.push(["reference", "Referencia"]);
+    const menu = choices.length > 1 ? `<select id="reading-model" aria-label="Valores que se muestran">
+      ${choices.map(([k, text]) => `<option value="${k}" ${k === active ? "selected" : ""}>${esc(text)}</option>`).join("")}</select>` : "";
+    const macros = [["carb", "Carbohidratos"], ["protein", "Proteína"], ["fat", "Grasa"]];
+    const total = macros.reduce((sum, [k]) => sum + Math.max(0, values?.[k] || 0), 0);
+    let offset = 0;
+    const arcs = total ? macros.map(([k]) => {
+      const length = Math.max(0, values[k]) * 100 / total;
+      const gap = length === 100 ? 0 : Math.min(length / 3, 0.8);
+      const arc = `<circle class="${k}" cx="100" cy="100" r="90" pathLength="100" stroke-dasharray="${length - gap} 100" stroke-dashoffset="${-offset}"/>`;
+      offset += length;
+      return arc;
+    }).join("") : '<circle cx="100" cy="100" r="90" stroke="var(--line)"/>';
+    const value = (k) => values ? number(values[k]) : "—";
+    $("results-body").innerHTML = `
+      <div class="row"><h2>${title}</h2><button class="link" data-open="explanation" aria-label="Cómo leer los valores">${icon("info-icon")}</button></div>
+      <div class="nutrition">
+        <div class="ring">
+          <svg class="donut" viewBox="0 0 200 200" aria-hidden="true">${arcs}</svg>
+          ${icon("fire")}<strong>${values ? whole(values.calories) : "—"}</strong><span>kcal</span>
+        </div>
+        <dl class="nutrients">
+          ${macros.map(([k, name]) => `<div><dt><i class="${k}"></i>${name}</dt><dd>${value(k)} <small>g</small></dd></div>`).join("")}
+          <div class="mass"><dt>${icon("scale")}Masa total</dt><dd>${value("mass")} <small>g</small></dd></div>
+        </dl>
+      </div>
+      ${keys.length ? `<div class="row result-actions">${menu || `<b>${esc(choices[0][1])}</b>`}
+        <button data-open="comparison" class="link">${icon("layers")}${compare ? "Comparar" : "Detalles"}</button></div>` : ""}
+      ${!values ? '<p class="note">Analiza la foto para ver las estimaciones.</p>' : ""}`;
+    $("reading-model")?.addEventListener("change", (event) => {
+      renderResults(result, event.target.value);
+      $("reading-model").focus();
+    });
+    if (keys.length) {
+      $("compare-title").textContent = compare ? "Comparar resultados" : "Detalles del análisis";
+      renderComparison(result);
+    }
+  }
+
+  function renderComparison(result) {
+    const truth = result.truth;
+    const columns = Object.entries(result.models);
+    const rows = TARGETS.map(([t, name, unit]) => {
+      const predictions = columns.map(([key, r]) => {
+        const typical = model(key).results.test_mae[t];
+        const diff = truth ? r.values[t] - truth[t] : typical;
+        const sign = !truth || diff === 0 ? "" : diff > 0 ? "+" : "−";
+        return `<td>${number(r.values[t])}<small class="${truth && Math.abs(diff) > typical ? "far" : ""}">${sign}${number(Math.abs(diff))}</small></td>`;
       }).join("");
-      return `<article class="display readout" data-result="${key}">
-        <header class="readout-head"><b>${esc(label(m))}</b><span class="took num">${ms(r.ms)}</span></header>
-        <div class="cells">${cells}</div></article>`;
+      const heading = t === "carb" ? 'Carbo<span class="long">hidratos</span><span class="short">h.</span>' : name;
+      return `<tr><th scope="row">${heading} <small>${unit}</small></th>${truth ? `<td>${number(truth[t])}</td>` : ""}${predictions}</tr>`;
     }).join("");
-    const key = truth
-      ? "Bajo cada cifra, el valor real y la diferencia. <b>En rojo</b>, las diferencias mayores que el error medio de ese modelo en el test de Nutrition5k."
-      : "Bajo cada cifra, el error medio de ese modelo en los 507 platos de test de Nutrition5k.";
-    $("results-body").classList.toggle("dense", dense);
-    $("results-body").innerHTML = `<p class="what">${describePhoto(result)}</p>${blocks}
-      ${blocks ? `<p class="reading-key">${key}</p>` : ""}
-      <p class="reading-key">Recorte y redimensión: ${ms(result.preprocess_ms)} · foto de ${result.photo_size[0]} × ${result.photo_size[1]} px.</p>`;
+    $("comparison-body").innerHTML = `
+      <p class="note">${describePhoto(result)}</p>
+      <div class="table-wrap" tabindex="0"><table><thead><tr><th>Valor</th>${truth ? "<th>Ref<span class=long>erencia</span><span class=short>.</span></th>" : ""}
+        ${columns.map(([key]) => `<th>${esc(label(model(key)))}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="note">${truth ? "Debajo de cada estimación se indica la diferencia respecto a la referencia. El naranja señala diferencias mayores que el error medio de ese modelo en el test de Nutrition5k." : "Debajo de cada estimación aparece el error absoluto medio del modelo en el test de Nutrition5k. No mide el error de esta foto."}</p>`;
   }
 
-  // ------------------------------------------------------------------ 05 steps of the photo
+  function resetReading() {
+    state.last = null;
+    times.rows = [];
+    $("times").hidden = true;
+    $("error").hidden = true;
+    $("comparison-body").replaceChildren();
+    $("timing-panel").open = false;
+    $("compare-title").textContent = "Análisis en curso";
+    $("progress").textContent = "";
+    renderResults(null);
+    renderSteps(null);
+  }
+
+  // steps of the photo
   function renderSteps(result) {
     if (!result) {
       $("steps").innerHTML = `<li class="step full"><p>Analiza una foto para ver aquí cada paso con ella.</p></li>`;
@@ -492,7 +618,7 @@
     return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><g stroke="rgba(255,248,236,0.75)" stroke-width="0.35" vector-effect="non-scaling-stroke">${lines.join("")}</g></svg>`;
   }
 
-  // ------------------------------------------------------------------ 02 models: presets, list, cards
+  // models: presets, list, cards
   const PRESETS = [
     ["De serie", () => state.info.default_models || [], "Los que el servidor carga al arrancar"],
     ["Los tres niveles", () => ["mobilenetv2", "dinov2_s", "dinov2_l"], "Ligero, equilibrado y preciso: MobileNetV2, DINOv2-S y DINOv2-L"],
@@ -538,6 +664,7 @@
   }
 
   function toggleModel(key) {
+    if (state.busy) return;
     if (state.selected.has(key) && state.selected.size > 1) state.selected.delete(key);
     else state.selected.add(key);
     syncModels();
@@ -555,6 +682,11 @@
       const bench = m.bench ? ` Aquí tarda ${ms(m.bench.latency_ms.median)} por foto, más ${number(m.bench.load_s, 1)} s de carga.` : "";
       return `${esc(label(m))} ocupa ${whole(m.onnx_MB)} MB de los ${whole(top)} que el servidor deja en memoria: descarga los demás mientras se ejecuta.${bench}`;
     }).join("<br>");
+    const selected = [...state.selected];
+    $("selection").innerHTML = selected.slice(0, 3).map((key) => `<span>${icon("layers")}${esc(label(model(key)))}</span>`).join("")
+      + (selected.length > 3 ? `<span>+${selected.length - 3}</span>` : "");
+    $("chosen-count").textContent = `${selected.length} modelo${selected.length === 1 ? "" : "s"}`;
+    if (state.last && !state.busy && (state.last.keys.length !== selected.length || selected.some((k) => !state.last.keys.includes(k)))) resetReading();
     syncPrimary();
     renderModelCards();
     renderLimits();
@@ -582,9 +714,10 @@
     }).join("");
   }
 
-  // ------------------------------------------------------------------ 05 occlusion maps
+  // occlusion maps
   function renderOcclusion() {
     const targets = [["calories", "Energía"], ["mass", "Masa"]];
+    $("occlusion-panel").addEventListener("toggle", drawOcclusion);
     $("occlusion-target").innerHTML = targets.map(([t, text]) => `<button type="button" data-t="${t}">${text}</button>`).join("");
     $("occlusion-target").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { state.occTarget = b.dataset.t; drawOcclusion(); }));
     const dishes = state.dishes.filter((d) => d.occlusion && Object.keys(d.occlusion).length);
@@ -599,15 +732,21 @@
 
   function drawOcclusion() {
     const dish = state.occDish;
-    if (!dish) return;
+    if (!dish || !$("occlusion-panel").open) return;
     $("occlusion-target").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.t === state.occTarget)));
     $("occlusion-dishes").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === dish.id)));
     const unit = state.occTarget === "mass" ? "g" : "kcal";
     const keys = state.info.models.map((m) => m.key).filter((k) => state.selected.has(k) && dish.occlusion[k]);
     $("occlusion-maps").innerHTML = keys.map((k) => `<figure><canvas data-key="${k}" width="448" height="448"></canvas>
       <figcaption><span>${esc(label(model(k)))}</span><span class="num">${number(dish.laptop[k][state.occTarget], 0)} ${unit} · real ${number(dish.truth[state.occTarget], 0)}</span></figcaption></figure>`).join("");
+    if (!keys.length) {
+      $("occlusion-maps").textContent = "No hay mapas disponibles para los modelos seleccionados.";
+      return;
+    }
     const image = new Image();
-    image.onload = () => $("occlusion-maps").querySelectorAll("canvas").forEach((canvas) => paintOcclusion(canvas, image, dish.occlusion[canvas.dataset.key][state.occTarget], unit));
+    const canvases = $("occlusion-maps").querySelectorAll("canvas");
+    const target = state.occTarget;
+    image.onload = () => canvases.forEach((canvas) => paintOcclusion(canvas, image, dish.occlusion[canvas.dataset.key][target], unit));
     image.src = `/${dish.image}`;
   }
 
@@ -644,18 +783,18 @@
   }
   function hideTip() { $("tooltip").hidden = true; }
 
-  // ------------------------------------------------------------------ 01 example dishes, by camera
+  // example dishes, by camera
   // [source in dishes.json, tab, what the group shows, how the reading names one of its photos, how its photos are
   //  framed (step «La foto»)]
   const N5K_FRAME = "Se queda el cuadrado de 448 × 448 donde cae el plato en todas las fotos cenitales de Nutrition5k: el mismo recorte que al entrenar.";
   const GROUPS = [
     [N5K, "Nutrition5k", "Doce platos del conjunto de test, que ningún modelo vio al entrenar, ordenados por calorías.",
       "Plato de test de Nutrition5k", N5K_FRAME],
-    ["difíciles", "Difíciles", "Platos de test que están entre los peores de los siete modelos comparados. En todos se quedan cortos: lo que más calorías aporta, carne o pizza, queda tapado por las hojas o no se distingue. Un modelo más grande no lo arregla, porque la foto no lo enseña.",
+    ["difíciles", "Difíciles", "Seis platos de Nutrition5k en los que los siete modelos comparados subestiman la energía. Parte de la comida queda oculta.",
       "Plato de test de Nutrition5k, de los que fallan todos los modelos", N5K_FRAME],
-    ["OmniFood8K", "Otra cámara", "OmniFood8K: otra cocina y otra cámara, con el plato más pequeño dentro del encuadre. Una foto de cada serie de su test, ordenadas por calorías. Las raciones pesan lo mismo que en Nutrition5k, pero los modelos entrenados solo con Nutrition5k predicen la mitad de la masa. Compara con la selección «Otras cámaras».",
+    ["OmniFood8K", "Otra cámara", "Fotos cenitales de OmniFood8K, con otra escala. Prueba la selección «Otras cámaras» para ver cómo cambia la estimación.",
       "Foto de OmniFood8K, de otra cámara", "Se queda el cuadrado de 480 × 480 con el que se entrenó y evaluó OmniFood8K: la comida cabe entera en el 99,7 % de 300 escenas medidas."],
-    ["NutritionVerse-Real", "De móvil", "NutritionVerse-Real: fotos inclinadas hechas con un móvil, una de cada plato de validación (ningún modelo se entrenó con ellos), ordenadas por calorías. Los modelos de Nutrition5k fallan aquí más que predecir siempre lo mismo; los entrenados también con estas fotos aciertan. Compara con la selección «Otras cámaras».",
+    ["NutritionVerse-Real", "De móvil", "Fotos de móvil de NutritionVerse-Real tomadas en ángulo. Prueba la selección «Otras cámaras» para comparar los modelos.",
       "Foto de móvil de NutritionVerse-Real", "No se recorta: al preparar NutritionVerse-Real, cada foto del móvil se completó con bandas negras hasta hacerla cuadrada y se redujo a 448 × 448."],
   ];
 
@@ -665,7 +804,11 @@
     $("example-tabs").innerHTML = groups.map(([source, tab]) =>
       `<button type="button" data-source="${esc(source)}" aria-pressed="false">${tab}<i>${count(source)}</i></button>`).join("");
     $("example-tabs").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => showGroup(b.dataset.source)));
-    showGroup(state.group);
+    const highlights = [1562774206, 1562009934, 1565894910, 1558375886, 1559846688, 1566587143]
+      .map((id) => state.dishes.findIndex((dish) => dish.id === "dish_" + id)).filter((i) => i >= 0);
+    $("shortcuts").innerHTML = highlights.map((i) => `<button data-dish="${i}" aria-label="Analizar ejemplo de ${number(state.dishes[i].truth.calories, 0)} kcal"><img src="/${state.dishes[i].image}" alt=""></button>`).join("");
+    $("shortcuts").querySelectorAll("button").forEach((button) => button.onclick = () => analyseDish(state.dishes[button.dataset.dish]));
+    if (!groups.some(([source]) => source === state.group)) state.group = groups[0]?.[0];
   }
 
   function showGroup(source) {
@@ -673,19 +816,20 @@
     const group = GROUPS.find((g) => g[0] === source);
     $("example-tabs").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.source === source)));
     $("example-text").textContent = group ? group[2] : "";
+    $("examples").scrollTop = 0;
     $("examples").innerHTML = state.dishes.map((d, i) => ((d.source || N5K) === source ? `<button class="thumb" type="button" data-dish="${i}" aria-pressed="false" title="Analizar este plato">
         <img src="/${d.image}" alt="Plato de ejemplo" loading="lazy">
         <span class="num">${number(d.truth.calories, 0)} kcal</span><span class="num">${number(d.truth.mass, 0)} g</span></button>` : "")).join("");
-    $("examples").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => analyseDish(state.dishes[Number(b.dataset.dish)])));
+    $("examples").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { $("gallery").close(); analyseDish(state.dishes[Number(b.dataset.dish)]); }));
     markThumb(state.photo && state.photo.kind === "dish" ? state.photo.dish : null);
   }
 
   function markThumb(dish) {
     const index = dish ? state.dishes.indexOf(dish) : -1;
-    $("examples").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.dish) === index)));
+    document.querySelectorAll("[data-dish]").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.dish) === index)));
   }
 
-  // ------------------------------------------------------------------ 04 the board: what it is
+  // the board: what it is
   function renderIdentity() {
     const id = state.info.identity || {}, v = id.versions || {}, net = id.network || {};
     const part = id.cpu_part;
@@ -713,21 +857,21 @@
       <dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value || "—"}</dd>`).join("")}</dl>`;
   }
 
-  // ------------------------------------------------------------------ 04 the board: what it is doing now
+  // the board: what it is doing now
   async function pollBoard() {
     if (document.hidden) return;
     try {
       const response = await fetch("/api/board");
       if (!response.ok) throw new Error(response.statusText);
       state.board = await response.json();
-      state.boardAt = Date.now();
-      state.history.push({ cpu: state.board.cpu_percent, temp: (state.board.temperature || {}).cpu_C ?? (state.board.temperature || {}).max_C });
+      state.history.push({ at: Date.now(), cpu: state.board.cpu_percent, temp: (state.board.temperature || {}).cpu_C ?? (state.board.temperature || {}).max_C });
       if (state.history.length > 60) state.history.shift();
     } catch (error) {
       state.board = null;
     }
     drawVitals();
-    drawBoard();
+    if (!$("placa").hidden) drawBoard();
+    markLoaded();
   }
 
   function drawVitals() {
@@ -735,9 +879,7 @@
     const busy = state.busy || (b && b.server.busy);
     led.className = `led ${!b ? "off" : busy ? "busy" : "on"}`;
     $("vital-state").textContent = !b ? "sin conexión" : busy ? "analizando" : "en reposo";
-    const t = b && b.temperature ? b.temperature.cpu_C ?? b.temperature.max_C : null;
-    $("vital-temp").textContent = dash(t, (v) => `${number(v, 0)} °C`);
-    $("vital-ram").textContent = dash(b && b.memory_MB.available, (v) => `${whole(v)} MB`);
+    $("vitals").title = $("vital-state").textContent;
   }
 
   function trace(values, low, high, kind) {
@@ -748,6 +890,7 @@
   function drawBoard() {
     const b = state.board;
     if (!b) {
+      $("server-state").textContent = "Sin datos en directo.";
       $("live").innerHTML = `<div class="live-title"><b>Ahora</b><span>sin respuesta del servidor</span></div>`;
       return;
     }
@@ -758,7 +901,7 @@
         <span class="num">${dash(c.MHz, (v) => `${whole(v)} MHz`)}</span></div>`).join("");
     const used = mem.total != null && mem.available != null ? mem.total - mem.available : null;
     const mine = mem.process ?? 0, rest = used != null ? Math.max(used - mine, 0) : 0;
-    const minutes = Math.max(1, Math.round((state.history.length * POLL_MS) / 60000));
+    const elapsed = span((Date.now() - state.history[0].at) / 1000);
     $("live").innerHTML = `
       <div class="live-title"><b>Ahora</b><span>se actualiza cada ${POLL_MS / 1000} s</span></div>
       <div class="cells">
@@ -767,13 +910,13 @@
         ${cell("Memoria libre", "MB", dash(mem.available, whole), `<span>de ${dash(mem.total, whole)}</span><b>${mem.total ? `${number((100 * mem.available) / mem.total, 0)} %` : "—"}</b>`)}
         ${cell("Servidor", "MB", dash(mem.process, whole), `<span>pico</span><b>${dash(mem.process_peak, whole)}</b>`)}
       </div>
-      <div class="trace"><div class="live-title"><span>CPU 0–100 % (línea) · temperatura 20–90 °C (trazos)</span><span>${minutes} min</span></div>
+      <div class="trace"><div class="live-title"><span>CPU 0–100 % (línea) · temperatura 20–90 °C (trazos)</span><span>${elapsed}</span></div>
         <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">${trace(state.history.map((h) => h.cpu), 0, 100, "cpu")}${trace(state.history.map((h) => h.temp), 20, 90, "temp")}</svg></div>
       <div class="cores">${cores}</div>
       <div><div class="membar"><i class="mine" style="width:${mem.total ? (100 * mine) / mem.total : 0}%"></i><i class="rest" style="width:${mem.total ? (100 * rest) / mem.total : 0}%"></i></div></div>
       <div class="memkey"><span><i style="background:var(--hot)"></i>este servidor <b>${dash(mem.process, whole)} MB</b></span>
-        <span><i style="background:var(--amber-dim)"></i>resto en uso <b>${used != null ? whole(rest) : "—"} MB</b></span>
-        <span><i style="background:var(--tube-line)"></i>libre <b>${dash(mem.available, whole)} MB</b></span></div>`;
+        <span><i style="background:var(--muted)"></i>resto en uso <b>${used != null ? whole(rest) : "—"} MB</b></span>
+        <span><i style="background:var(--line)"></i>libre <b>${dash(mem.available, whole)} MB</b></span></div>`;
 
     const names = (keys) => keys.map((k) => (model(k) ? esc(label(model(k))) : esc(k))).join(", ");
     const now = server.now && model(server.now.key) ? `analizando con ${esc(label(model(server.now.key)))} <small>· ${server.now.stage === "loading" ? "cargando el modelo" : "inferencia"}</small>` : server.busy ? "analizando" : "en reposo";
@@ -793,15 +936,19 @@
     ];
     $("server-state").innerHTML = `<h3><span>Qué está haciendo</span><span>${server.busy ? "ocupada" : "libre"}</span></h3>
       <dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value || "—"}</dd>`).join("")}</dl>`;
+  }
+
+  function markLoaded() {
+    const server = state.board?.server || {};
     $("model-list").querySelectorAll(".model-row").forEach((row) => { row.querySelector(".ram").hidden = !(server.loaded || []).includes(row.dataset.key); });
   }
 
-  // ------------------------------------------------------------------ 04 the board: what bench.py measured on it
+  // the board: what bench.py measured on it
   function renderBench() {
     const measured = state.info.models.filter((m) => m.bench).sort((a, b) => a.bench.latency_ms.median - b.bench.latency_ms.median);
     const device = esc(state.info.device.label);
     if (!measured.length) {
-      $("bench").innerHTML = `<h3 class="sub">Lo medido con el banco de pruebas</h3>
+      $("bench").innerHTML = `<h3 class="sub">Banco de pruebas</h3>
         <p class="note wide-note">Este equipo no tiene medidas de <code>bench.py</code>. Las de la placa se ven en la página que sirve ella.</p>`;
       return;
     }
@@ -814,7 +961,7 @@
     }).join("");
     const missing = state.info.models.filter((m) => !m.bench).map((m) => esc(label(m)));
     $("bench").innerHTML = `<h3 class="sub">Lo medido en ${device} con el banco de pruebas</h3>
-      <p class="note wide-note">Cada modelo sobre los 507 platos de test de Nutrition5k: tiempo por foto (mediana y percentil 90 de ${runs} repeticiones, ${threads} hilos), tiempo de carga, memoria y error. La última columna es la mayor diferencia con las predicciones del portátil, en % de la media: esta máquina da el mismo resultado.${missing.length ? ` Sin medir aquí: ${missing.length > 4 ? `${missing.length} modelos` : missing.join(", ")}.` : ""}</p>
+      <p class="note wide-note">Se midieron el error en los 507 platos de test de Nutrition5k, la carga, la memoria y el tiempo por foto (mediana y percentil 90 de ${runs} repeticiones con ${threads} hilos). La última columna indica la mayor diferencia frente al portátil como porcentaje de la media.${missing.length ? ` Sin medir aquí: ${missing.length > 4 ? `${missing.length} modelos` : missing.join(", ")}.` : ""}</p>
       <div class="bench-grid">
         <div class="plot" id="plot"></div>
         <div class="table-wrap"><table class="data"><tr><th>Modelo</th><th>Por foto</th><th>p90</th><th>Carga</th><th>RAM modelo (MB)</th><th>Pico (MB)</th><th>Error test (%)</th><th>Dif. máx. (%)</th></tr>${rows}</table></div>
@@ -863,7 +1010,7 @@
     });
   }
 
-  // ------------------------------------------------------------------ 06 limits (measured in the project)
+  // limits (measured in the project)
   function renderLimits() {
     const chosen = state.info.models.filter((m) => state.selected.has(m.key));
     const best = chosen[0] || state.info.models[0];
@@ -871,12 +1018,17 @@
     const cm = state.info.crop_cm || 35;
     const items = [
       ["No clínico", "Es un prototipo de un trabajo de fin de grado y lo que da son estimaciones experimentales. No está validado clínicamente, no es un consejo dietético y no sirve para pautar dietas, en especial a personas con trastornos de la conducta alimentaria."],
-      [`± ${number(best.results.test_mae.calories, 0)} kcal`, `Error típico del modelo elegido: el error medio por plato de ${esc(label(best))} en el test de Nutrition5k es de ± ${number(best.results.test_mae.calories, 0)} kcal y ± ${number(best.results.test_mae.mass, 0)} g; la mitad de los platos falla menos de ${number(best.results.test_median.calories, 0)} kcal y ${number(best.results.test_median.mass, 0)} g. Unos pocos platos concentran los errores grandes.${others ? ` Los otros elegidos: ${others}.` : ""}`],
-      [`${cm} × ${cm} cm`, "Cámara fija y cenital, a la altura en que ese cuadrado llena el recorte. Una sola foto no lleva escala: el modelo estima la masa por el tamaño aparente del plato. Medido en Nutrition5k: con la cámara un 25 % más cerca predice 1,5 veces la masa. Pruébalo con «Acercar la cámara» en un plato de ejemplo."],
+      [`± ${number(best.results.test_mae.calories, 0)} kcal`, `Error típico del modelo elegido: el error absoluto medio por plato de ${esc(label(best))} en el test de Nutrition5k es de ± ${number(best.results.test_mae.calories, 0)} kcal y ± ${number(best.results.test_mae.mass, 0)} g; la mitad de los platos falla menos de ${number(best.results.test_median.calories, 0)} kcal y ${number(best.results.test_median.mass, 0)} g. Unos pocos platos concentran los errores grandes.${others ? ` Los otros elegidos: ${others}.` : ""}`],
+      [`${cm} × ${cm} cm`, "Cámara fija y cenital, a la altura en que ese cuadrado llena el recorte. Una sola foto no lleva escala: el modelo estima la masa por el tamaño aparente del plato. Medido en Nutrition5k: cuando el plato se ve un 25 % más grande, DINOv2-S y MobileNetV2 predicen 1,5 veces la masa. Pruébalo con la lupa en un plato de ejemplo."],
       ["× 4", "Con fotos de móvil inclinadas y de otra cocina (NutritionVerse-Real), los modelos predicen de media una cuarta parte de la masa real. El error medio sube al 76–86 %, y no es solo la escala: también se pierde el orden de los platos."],
       ["80–85 %", "De lo que varía el error de un plato a otro depende del plato, y menos del 1 % del modelo. Los platos difíciles lo son para todos los modelos: suelen esconder parte de la comida."],
       ["12–18 %", "Con fotos cenitales de otro comedor (OmniFood8K), el error pasa de ~60 % a 12–18 % al añadirlas al entrenamiento: el modelo aprende la escala cuando la ve."],
     ];
     $("limits").innerHTML = items.map(([big, text]) => `<div class="limit"><b>${big}</b><p>${text}</p></div>`).join("");
   }
+  init().catch((error) => {
+    console.error(error);
+    $("startup-error").hidden = false;
+    $("device-label").textContent = "Sin conexión";
+  });
 })();

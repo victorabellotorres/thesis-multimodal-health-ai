@@ -15,8 +15,9 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-from .dataset import CROP_BOX, METADATA_FILES, SPLIT_FILES
-from .results import OUTPUTS, TARGETS, finalists, load_edge, load_heads, load_runs, recipe_changes
+from .dataset import CROP_BOX, GROUPS_FILE, METADATA_FILES, SPLIT_FILES
+from .results import (OUTPUTS, TARGETS, _bootstrap, finalists, load_edge, load_heads, load_runs, paired_error_ci,
+                      recipe_changes)
 
 DATA = Path("data/nutrition5k")
 UNIFIED = Path("data/unified")
@@ -46,14 +47,21 @@ PHONES = {"Samsung Galaxy S25 (Family)": "Galaxy S25", "Samsung Galaxy S23 (Fami
 BOARD_KEYS = {"v2": "mobilenetv2", "v4m": "v4m", "v4hm": "v4hm", "deit_t": "deit_t", "dinov2_s": "dinov2_s_plain",
               "swin_t": "swin_t", "dinov2_l": "dinov2_l"}
 
-# Colours: three categorical hues (the three chosen models keep theirs in every figure), greys for the rest.
-INK, MUTED, GRID, GREY = "#191919", "#5c5c5c", "#e4e4e4", "#a3a3a3"
-BLUE, ORANGE, AQUA, RED = "#257de0", "#f47230", "#00b894", "#dc3c3d"
-PALE = {BLUE: "#a9cdf5", ORANGE: "#fbc7ab", AQUA: "#99e2d2", GREY: "#dedede"}  # the light step of each hue
-BAND = "#f0f0f0"  # background of a "no real difference" band
-CHOSEN = {"v2": BLUE, "dinov2_s": ORANGE, "dinov2_l": AQUA}
+# Colours. A model keeps its hue in every figure (the two DINOv2 share a warm one, light and dark) and a dataset has
+# its own, so that a colour never stands for a model in one figure and for a dataset in another. Both sets pass the
+# all-pairs checks for colour-blind readers on white.
+INK, MUTED, GRID, GREY = "#1c1c1c", "#5f5f5f", "#e6e6e6", "#a8a8a8"
+BLUE, ORANGE, RED = "#2b67a8", "#cf7a33", "#932b1a"
+BAND = "#efefef"  # background of a "no real difference" band
+CHOSEN = {"v2": BLUE, "dinov2_s": ORANGE, "dinov2_l": RED}
 SHORT = {"v2": "MobileNetV2", "v4m": "V4-Conv-M", "v4hm": "V4-Hybrid-M", "deit_t": "DeiT-Tiny", "dinov2_s": "DINOv2-S",
          "swin_t": "Swin-T", "dinov2_l": "DINOv2-L", "dinov3_l": "DINOv3-L"}
+
+INGREDIENTES = {"olive oil": "aceite de oliva", "chicken": "pollo", "cheese pizza": "pizza de queso",
+                "almonds": "almendras", "scrambled eggs": "huevos revueltos", "pork": "cerdo", "beef": "ternera",
+                "bacon": "beicon", "sausage": "salchicha", "salmon": "salmón", "egg whites": "claras de huevo",
+                "pizza": "pizza", "steak": "filete", "fish": "pescado", "roasted potatoes": "patatas asadas",
+                "grilled chicken": "pollo a la plancha", "broccoli": "brócoli", "berries": "frutos rojos"}
 
 # Width of the report's text block in inches (A4 with 2.8 cm margins). Figures are drawn at the size they are
 # printed, so 9 pt here is 9 pt on paper: a figure included at 0.86\textwidth is drawn 0.86 * WIDTH wide.
@@ -66,7 +74,7 @@ def style() -> None:
     plt.rcParams.update({
         "font.family": ["Latin Modern Roman", "DejaVu Serif"], "mathtext.fontset": "cm",
         "font.size": 9, "axes.titlesize": 9, "axes.labelsize": 9, "xtick.labelsize": 8.5, "ytick.labelsize": 8.5,
-        "legend.fontsize": 8.5, "axes.titleweight": "bold", "axes.titlelocation": "left", "axes.titlepad": 4,
+        "legend.fontsize": 8.5, "axes.titlelocation": "left", "axes.titlepad": 5,
         "axes.edgecolor": MUTED, "axes.labelcolor": INK, "text.color": INK, "xtick.color": MUTED, "ytick.color": MUTED,
         "xtick.labelcolor": INK, "ytick.labelcolor": INK, "xtick.major.width": 0.5, "ytick.major.width": 0.5,
         "xtick.major.size": 2.5, "ytick.major.size": 2.5,
@@ -206,59 +214,70 @@ def calorie_shares(predicted, true, model: str) -> dict[str, float]:
 
 
 def figure_error_anatomy() -> dict:
-    """Three views of where the test error comes from: who owns it, the size bias, and portion against composition."""
+    """Where the test error comes from: every model fails on the same dishes, the bias with the size of the portion,
+    and the error of the calories against the error of the mass."""
+    from matplotlib.colors import LinearSegmentedColormap
+
     style()
     true, _ = metadata()
     predicted = predictions()
-    sources = error_sources(predicted, true)
     chosen = {model: predicted[model] for model in CHOSEN}
     calibration = size_calibration(chosen, true)
     split = calorie_split(predicted, true)
-    figure, (left, middle, right) = plt.subplots(1, 3, figsize=(WIDTH, 2.75), layout="constrained",
-                                                 gridspec_kw={"width_ratios": [1.12, 1, 1]})
+    errors = pd.DataFrame({model: np.mean([(frame.total_calories - true.total_calories.loc[frame.index]).abs()
+                                           for frame in seeds], axis=0) for model, seeds in predicted.items()},
+                          index=predicted["v2"][0].index)
+    figure = plt.figure(figsize=(WIDTH, 4.15), layout="constrained")
+    top, bottom = figure.add_gridspec(2, 1, height_ratios=[1, 1.45], hspace=0.09)
+    strip = figure.add_subplot(top)
+    rows = ["dinov2_l", *[model for model in reversed(RUNS) if model != "dinov2_l"]]
+    ranks = errors.sort_values("dinov2_l")[rows].rank(pct=True) * 100
+    image = strip.imshow(ranks.T, aspect="auto", interpolation="nearest", vmin=0, vmax=100, rasterized=True,
+                         cmap=LinearSegmentedColormap.from_list("error", ["#f7f2ee", "#dba98c", "#8a2716"]))
+    for row in range(1, len(rows)):
+        strip.axhline(row - 0.5, color="white", linewidth=1.6)
+        strip.annotate(comma(spearman(errors.dinov2_l, errors[rows[row]]), 2), (1, row),
+                       xycoords=("axes fraction", "data"), xytext=(5, 0), textcoords="offset points", va="center",
+                       fontsize=8.5)
+    strip.annotate("$\\rho$", (1, 0), xycoords=("axes fraction", "data"), xytext=(9, 0), textcoords="offset points",
+                   va="center", fontsize=9)
+    strip.set_yticks(range(len(rows)), [NAMES[model] for model in rows])
+    strip.set(xticks=[], title="(a) Los 507 platos de prueba, ordenados por el error de calorías de DINOv2-L")
+    strip.grid(visible=False)
+    strip.tick_params(length=0)
+    for spine in strip.spines.values():
+        spine.set_visible(False)
+    bar = figure.colorbar(image, ax=strip, location="bottom", shrink=0.42, aspect=32, pad=0.03, ticks=[0, 100])
+    bar.ax.set_xticklabels(["menos error", "más error"], fontsize=8.5)
+    bar.ax.tick_params(length=0)
+    bar.outline.set_visible(False)
 
-    shades = {"plato": "#4d4d4d", "plato × modelo": "#a6a6a6", "semilla": "#d9d9d9", "modelo": RED}
-    start = np.zeros(len(sources))
-    for name, colour in shades.items():
-        left.barh(sources.index, sources[name], left=start, color=colour, height=0.64, edgecolor="white", linewidth=0.8,
-                  label=name if name != "modelo" else "modelo (< 1 %)")
-        start += sources[name].to_numpy()
-    for row, value in enumerate(sources["plato"]):
-        left.text(value / 2, row, f"{value:.0f} %", color="white", ha="center", va="center", fontsize=8.5)
-    left.invert_yaxis()
-    left.set(xlim=(0, 100), xlabel="% de la varianza del error", title="(a) De quién es el error")
-    left.set_xticks([0, 25, 50, 75, 100])
-    left.grid(axis="y", visible=False)
-    left.tick_params(axis="y", length=0)
-    left.legend(loc="upper center", bbox_to_anchor=(0.36, -0.3), ncol=2, handlelength=0.9, handleheight=0.9,
-                columnspacing=0.9, handletextpad=0.4, labelspacing=0.3, fontsize=8)
-
+    left, right = [figure.add_subplot(cell) for cell in bottom.subgridspec(1, 2, width_ratios=[1.2, 1], wspace=0.07)]
     for model, colour in CHOSEN.items():
-        middle.plot(range(1, 6), calibration[model], color=colour, marker="o", markersize=3.5, label=NAMES[model])
-    middle.axhline(1, color=INK, linewidth=0.6)
-    middle.set(xticks=range(1, 6), xticklabels=[f"{value:.0f}" for value in calibration["media real"]],
-               xlabel="masa real (g), por quintiles", ylabel="masa predicha / real", title="(b) Sesgo por tamaño")
-    middle.yaxis.set_major_formatter(lambda value, _: comma(value))
-    middle.legend(loc="upper right", handlelength=1.1, borderaxespad=0.1, labelspacing=0.25, fontsize=8)
+        left.plot(calibration["media real"], calibration[model], color=colour, marker="o", markersize=4, label=NAMES[model])
+    left.axhline(1, color=INK, linewidth=0.7)
+    left.set(xscale="log", xlabel="masa real, media de cada quintil (g)", ylabel="masa predicha / masa real",
+             title="(b) Sesgo según el peso del plato", xlim=(36, 500), ylim=(0.88, 1.37))
+    left.set_xticks(calibration["media real"], [f"{value:.0f}" for value in calibration["media real"]])
+    left.minorticks_off()
+    left.yaxis.set_major_formatter(lambda value, _: comma(value))
+    left.legend(loc="upper right", handlelength=1.4, borderaxespad=0.1, labelspacing=0.3)
 
-    right.scatter(split["masa"], split["calorías"], s=4, color=AQUA, alpha=0.45, linewidths=0)
+    right.scatter(split["masa"], split["calorías"], s=6, color=CHOSEN["dinov2_l"], alpha=0.35, linewidths=0)
     line = np.array([0.45, 2.2])
-    right.plot(line, line, color=INK, linewidth=0.6)
-    right.set(xscale="log", yscale="log", xlim=(0.45, 2.2), ylim=(0.45, 2.2), xlabel="masa predicha / real",
-              ylabel="calorías predichas / reales", title="(c) Ración y composición")
+    right.plot(line, line, color=INK, linewidth=0.7)
+    right.set(xscale="log", yscale="log", xlim=(0.45, 2.2), ylim=(0.45, 2.2), xlabel="masa predicha / masa real",
+              ylabel="kcal predichas / kcal reales", title="(c) Error de masa y de calorías")
     ticks = [0.5, 0.7, 1, 1.4, 2]
     for axis in (right.xaxis, right.yaxis):
         axis.set_ticks(ticks, [comma(tick) for tick in ticks])
         axis.set_ticks([], minor=True)
     shares = pd.DataFrame({model: calorie_shares(predicted, true, model) for model in CHOSEN}).T
-    right.text(0.04, 0.97, f"DINOv2-L\n$r$ = {comma(shares.loc['dinov2_l', 'r'], 2)}", transform=right.transAxes,
-               va="top", fontsize=8, linespacing=1.2)
-    right.text(0.97, 0.04, "en la diagonal\nsolo falla la ración", transform=right.transAxes, ha="right", va="bottom",
-               fontsize=8, color=MUTED, linespacing=1.15)
     save(figure, "anatomia-error")
-    return {"fuentes": sources.round(1), "calibración masa": calibration.round(3),
+    return {"fuentes": error_sources(predicted, true).round(1), "calibración masa": calibration.round(3),
             "calibración calorías": size_calibration(chosen, true, "total_calories").round(3),
-            "ración y composición": shares.round(3)}
+            "ración y composición": shares.round(3),
+            "correlación de rangos entre modelos": errors.corr("spearman").round(2)}
 
 
 def dish_error_shares(target: str, limits=np.arange(0, 100.5, 0.5)) -> pd.DataFrame:
@@ -276,35 +295,87 @@ def dish_error_shares(target: str, limits=np.arange(0, 100.5, 0.5)) -> pd.DataFr
     return pd.DataFrame(shares, index=pd.Index(limits, name="error (% del valor real)"))
 
 
+def relative_errors(target: str = "total_mass", least: float = 0) -> pd.DataFrame:
+    """Mean over the test dishes of the absolute error as a percentage of the true value, for the three chosen models
+    (mean of their three seeds). It explodes on the tiny dishes: ``least`` leaves out those under that value."""
+    true, _ = metadata()
+    rows = {}
+    for model, seeds in predictions(models=CHOSEN).items():
+        truth = true.loc[seeds[0].index, target]
+        truth = truth[truth >= least]
+        rows[NAMES[model]] = {"platos": len(truth), "error medio (%)": np.mean(
+            [100 * ((frame.loc[truth.index, target] - truth).abs() / truth).mean() for frame in seeds])}
+    return pd.DataFrame(rows).T
+
+
 def figure_dish_errors() -> pd.DataFrame:
     """How many dishes are estimated within each relative error: cumulative share of the test dishes for mass and
-    for calories. The dots mark the share under 20 %, the figure the report's table quotes."""
+    for calories, with the share under 20 % written next to each name."""
     style()
     colours = {NAMES[model]: colour for model, colour in CHOSEN.items()} | {"línea base": GREY}
     order = [NAMES["dinov2_l"], NAMES["dinov2_s"], NAMES["v2"], "línea base"]
-    figure, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.85), sharey=True, layout="constrained")
+    figure, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.7), sharey=True, layout="constrained")
     rows = {}
     for axis, (target, title) in zip(axes, (("total_mass", "(a) Masa"), ("total_calories", "(b) Calorías"))):
         shares = dish_error_shares(target)
-        axis.axvline(20, color=MUTED, linewidth=0.6, linestyle=(0, (4, 2)), zorder=1)
+        axis.axvline(20, color=MUTED, linewidth=0.7, linestyle=(0, (5, 3)), zorder=1)
         for name in reversed(order):
-            axis.plot(shares.index, shares[name], color=colours[name], linewidth=1.5 if name != "línea base" else 1.2)
-            axis.scatter(20, shares.loc[20.0, name], s=16, color=colours[name], zorder=3, edgecolor="white",
-                         linewidth=0.5)
-        dots = [plt.Line2D([], [], marker="o", linestyle="", markersize=4, color=colours[name]) for name in order[:3]]
-        axis.legend(dots, [f"{comma(shares.loc[20.0, name])} %" for name in order[:3]], loc="upper left",
-                    bbox_to_anchor=(0.36, 0.66), handletextpad=0.1, borderaxespad=0, labelspacing=0.3)
-        axis.annotate(f"{comma(shares.loc[20.0, 'línea base'])} %", (20, shares.loc[20.0, "línea base"]),
-                      xytext=(7, -7), textcoords="offset points", va="center", color=MUTED)
-        axis.set(xlim=(0, 60), ylim=(0, 100), title=title, xlabel="error del plato (% de su valor real)")
-        axis.set_xticks([0, 10, 20, 30, 40, 50, 60])
+            axis.plot(shares.index, shares[name], color=colours[name], linewidth=1.6)
+            axis.scatter(20, shares.loc[20.0, name], s=18, color=colours[name], zorder=3, edgecolor="white", linewidth=0.7)
+        lines = [plt.Line2D([], [], color=colours[name], linewidth=1.6) for name in order]
+        axis.legend(lines, [f"{name}: {comma(shares.loc[20.0, name])} %" for name in order], loc="lower right",
+                    title="platos con error < 20 %", title_fontsize=8.5, alignment="left", handlelength=1.3,
+                    labelspacing=0.25, borderaxespad=0.1, fontsize=8.5, frameon=True, facecolor="white", edgecolor="none",
+                    framealpha=0.9, borderpad=0.2)
+        axis.set(xlim=(0, 100), ylim=(0, 100), title=title, xlabel="error del plato (% de su valor real)")
+        axis.set_xticks([0, 20, 40, 60, 80, 100])
         rows[SPANISH[target]] = shares.loc[[10.0, 20.0, 30.0, 50.0]].T
-    axes[0].set_ylabel("% de los platos de prueba\ncon un error menor")
-    lines = [plt.Line2D([], [], color=colours[name], linewidth=1.5) for name in order]
-    figure.legend(lines, [*order[:3], "predecir siempre la media"], loc="outside lower center", ncol=4, handlelength=1.4,
-                  columnspacing=1.6)
+    axes[0].set_ylabel("platos con un error menor (%)")
     save(figure, "error-por-plato")
     return pd.concat(rows).round(1)
+
+
+def figure_pairs() -> pd.DataFrame:
+    """Per-dish difference of absolute error between the three chosen models, with its 95 % interval over physical
+    plates (``results.paired_error_ci``), in points of PMAE: grams or kcal over the mean true value of the target."""
+    style()
+    runs = load_runs(["mobilenet", "plain_vit"], "full")
+    models = finalists(runs, [Path(RUNS[model]).name for model in CHOSEN])
+    label = {row.backbone: f"{row.backbone} (ft_{row.unfreeze})" for row in models.itertuples()}
+    pairs = [("v2", "dinov2_s"), ("dinov2_s", "dinov2_l"), ("v2", "dinov2_l")]
+    table = paired_error_ci(models, [(label[first], label[second]) for first, second in pairs], "test")
+    true, _ = metadata()
+    means = true.loc[predictions(models=["v2"])["v2"][0].index, list(TARGETS)].mean()
+    figure, axes = plt.subplots(1, 3, figsize=(WIDTH, 1.95), sharex=True, sharey=True, layout="constrained")
+    for axis, (first, second) in zip(axes, pairs):
+        values = table.loc[f"{label[first]} − {label[second]}"]
+        axis.axvline(0, color=INK, linewidth=0.7)
+        for row, (target, column) in enumerate(zip(TARGETS, table.columns.unique(level=0))):
+            middle, low, high = 100 * values[column] / means[target]
+            axis.plot([low, high], [row, row], color=MUTED, linewidth=1.4, solid_capstyle="butt")
+            axis.scatter(middle, row, s=26, color=INK, zorder=3, edgecolor="white", linewidth=0.6)
+        axis.set(title=f"{NAMES[first]}\nmenos {NAMES[second]}", ylim=(len(TARGETS) - 0.5, -0.5))
+        axis.grid(axis="y", visible=False)
+        axis.tick_params(axis="y", length=0)
+    axes[0].set_yticks(range(len(TARGETS)), [SPANISH[target] for target in TARGETS])
+    axes[1].set_xlabel("diferencia de error (puntos de PMAE), con su intervalo del 95 %")
+    save(figure, "diferencias-por-pares")
+    return table.round(2)
+
+
+def mean_pmae_gap(first: str, second: str) -> pd.DataFrame:
+    """Mean PMAE of ``first`` minus the one of ``second`` on the same dishes, in points, with its 95 % interval over
+    physical plates, on validation and on test."""
+    true, _ = metadata()
+    groups = pd.read_csv(DATA / GROUPS_FILE, index_col="dish_id")["group"]
+    rows = {}
+    for split in ("val", "test"):
+        predicted = predictions(split, (first, second))
+        real = true.loc[predicted[first][0].index]
+        error = {model: sum((frame - real).abs() for frame in seeds) / len(seeds) for model, seeds in predicted.items()}
+        gap = (100 * (error[first] - error[second]) / real.mean()).mean(axis=1).to_frame("gap")
+        rows[split] = {"difference": gap["gap"].mean()} | _bootstrap(gap, groups)["gap"].to_dict()
+    return pd.DataFrame(rows).T
 
 
 def twins(data: Path = DATA) -> pd.DataFrame:
@@ -335,32 +406,30 @@ def twins(data: Path = DATA) -> pd.DataFrame:
 def figure_hard_dishes(count: int = 6) -> pd.DataFrame:
     """The test dishes every one of the seven models gets most wrong in calories (worst tenth of each), with the
     real and predicted calories of DINOv2-L and the heaviest ingredient of the label."""
-    import textwrap
-
     style()
     true, ingredients = metadata()
     predicted = predictions()
     _, shared = error_agreement(predicted, true)
     large = seed_mean(predicted["dinov2_l"])
     rows = []
-    figure, axes = plt.subplots(1, count, figsize=(WIDTH, 1.83))
-    for axis, dish in zip(axes, shared[:count]):
+    figure, axes = plt.subplots(2, count // 2, figsize=(0.84 * WIDTH, 4.2))
+    for axis, dish in zip(axes.flat, shared[:count]):
         left, top, side = CROP_BOX
         with Image.open(DATA / "imagery/realsense_overhead" / dish / "rgb.png") as image:
             axis.imshow(image.convert("RGB").crop((left, top, left + side, top + side)))
         name, grams = max(ingredients[dish], key=lambda item: item[1])
+        real, guess = true.loc[dish, "total_calories"], large.loc[dish, "total_calories"]
         axis.set_axis_off()
-        axis.text(0.5, -0.06, f"{true.loc[dish, 'total_calories']:.0f} kcal reales\n"
-                              f"{large.loc[dish, 'total_calories']:.0f} predichas", transform=axis.transAxes,
-                  ha="center", va="top", fontsize=8.5, linespacing=1.2)
-        axis.text(0.5, -0.36, textwrap.fill(f"{name}, {grams:.0f} g", 17), transform=axis.transAxes, ha="center",
-                  va="top", fontsize=8, color=MUTED, linespacing=1.1)
-        rows.append({"plato": dish, "kcal reales": true.loc[dish, "total_calories"],
-                     "kcal predichas": large.loc[dish, "total_calories"], "ingrediente mayor": name, "gramos": grams})
-    figure.subplots_adjust(wspace=0.05, left=0, right=1, top=1, bottom=0.36)
+        axis.text(0, -0.04, f"{real:.0f} kcal, predice {guess:.0f}\n{grams:.0f} g de {INGREDIENTES.get(name, name)}",
+                  transform=axis.transAxes, va="top", fontsize=8.5, linespacing=1.3)
+        rows.append({"plato": dish, "kcal reales": real, "kcal predichas": guess, "ingrediente mayor": name, "gramos": grams})
+    figure.subplots_adjust(wspace=0.05, hspace=0.27, left=0, right=1, top=1, bottom=0.1)
     save(figure, "platos-dificiles")
     table = pd.DataFrame(rows).set_index("plato").round(0)
-    table.attrs["compartidos"] = len(shared)
+    calories = true.loc[large.index, "total_calories"]
+    table.attrs |= {"compartidos": len(shared),
+                    "en el quintil con más calorías": int((calories.rank(pct=True) > 0.8)[shared].sum()),
+                    "DINOv2-L se queda corto": int((large["total_calories"] < calories)[shared].sum())}
     return table
 
 
@@ -555,38 +624,34 @@ def cascade() -> pd.DataFrame:
 
 
 def figure_cascade() -> pd.DataFrame:
-    """Where the improvement comes from: the validation error after each decision. One dot per backbone, the bar is
-    their mean; the two small chosen models keep their colour, and the last bar is the large reference."""
+    """Where the improvement comes from: the validation error of each of the twelve backbones after each decision
+    (one line per backbone, from the common baseline), their mean and the large reference."""
     style()
     table, backbones = cascade(), cascade_backbones()
     large = json.loads((OUTPUTS / f"{RUNS['dinov2_l']}-s0" / "evaluation_val.json").read_text())["mean_pmae"]
-    figure, axis = plt.subplots(figsize=(0.86 * WIDTH, 2.75), layout="constrained")
-    positions = np.arange(len(table))
-    axis.bar(positions, table["mean"], width=0.62, color=["#cfcfcf"] + [PALE[GREY]] * (len(table) - 1))
-    axis.bar(len(table), large, width=0.62, color=PALE[AQUA])
-    spread = np.linspace(-0.2, 0.2, len(backbones))
-    for x, step in enumerate(backbones.columns, start=1):
-        values = backbones[step].sort_values()
-        for offset, (backbone, value) in zip(spread, values.items()):
-            chosen = backbone in CHOSEN
-            axis.scatter(x + offset, value, s=16 if chosen else 9, color=CHOSEN.get(backbone, MUTED), zorder=3 if chosen else 2,
-                         linewidths=0)
-    axis.scatter(len(table), large, s=16, color=AQUA, zorder=3, linewidths=0)
+    figure, axis = plt.subplots(figsize=(0.92 * WIDTH, 2.95), layout="constrained")
+    steps, base = np.arange(len(table)), table["mean"].iloc[0]
+    for backbone, values in backbones.iterrows():
+        chosen = backbone in CHOSEN
+        axis.plot(steps, [base, *values], color=CHOSEN.get(backbone, GREY), linewidth=1.5 if chosen else 0.8,
+                  marker="o", markersize=3.6 if chosen else 2.4, zorder=3 if chosen else 2)
+    axis.plot(steps, table["mean"], color=INK, linewidth=1.1, linestyle=(0, (4, 2)), zorder=4)
+    axis.scatter(len(table), large, s=30, color=CHOSEN["dinov2_l"], zorder=5)
     means = [*table["mean"], large]
     for x, (previous, current) in enumerate(zip(means, means[1:]), start=1):
-        top = table["max"].iloc[x] if x < len(table) else large
-        axis.text(x, top + 2.2, f"−{comma(previous - current)}", ha="center", fontsize=9, fontweight="bold")
-        axis.text(x, 2.5, comma(current), ha="center", fontsize=8.5, color=INK)
-    axis.text(0, means[0] + 2.2, comma(means[0]), ha="center", fontsize=8.5)
-    axis.set_xticks([*positions, len(table)], [*table.index, "DINOv2-L\n(14 veces mayor)"])
-    axis.set(ylabel="PMAE medio en validación (%)", ylim=(0, 76), xlim=(-0.55, len(table) + 0.55))
+        highest = table["max"].iloc[x] if x < len(table) else large
+        axis.text(x, highest + 2.6, f"{comma(current)}", ha="center", fontsize=9)
+        axis.text(x, highest + 6.6, f"(−{comma(previous - current)})", ha="center", fontsize=8.5, color=MUTED)
+    axis.text(0.08, base + 0.8, comma(base), ha="left", va="bottom", fontsize=9)
+    axis.set_xticks([*steps, len(table)], [*table.index, "DINOv2-L\n(6 bloques)"])
+    axis.set(ylabel="PMAE medio en validación (%)", ylim=(12, 72), xlim=(-0.3, len(table) + 0.4))
     axis.grid(axis="x", visible=False)
     axis.tick_params(axis="x", length=0)
-    for model in ("v2", "dinov2_s"):
-        axis.scatter([], [], s=16, color=CHOSEN[model], linewidths=0, label=NAMES[model])
-    axis.scatter([], [], s=9, color=MUTED, linewidths=0, label="los otros diez backbones")
-    axis.bar(0, 0, color=PALE[GREY], label="media de los doce")
-    axis.legend(loc="upper right", handletextpad=0.3, borderaxespad=0.2, labelspacing=0.3)
+    handles = [plt.Line2D([], [], color=CHOSEN[model], marker="o", markersize=3.6, linewidth=1.5) for model in ("v2", "dinov2_s")]
+    handles += [plt.Line2D([], [], color=GREY, marker="o", markersize=2.4, linewidth=0.8),
+                plt.Line2D([], [], color=INK, linewidth=1.1, linestyle=(0, (4, 2)))]
+    axis.legend(handles, [NAMES["v2"], NAMES["dinov2_s"], "los otros diez", "media de los doce"], loc="upper right",
+                handlelength=1.8, borderaxespad=0.1, labelspacing=0.3)
     save(figure, "cascada-decisiones")
     return table.round(2)
 
@@ -599,34 +664,35 @@ def figure_recipe() -> pd.DataFrame:
     changes = recipe_changes(runs, final)
     labels = {"backbone_lr 3e-05": "tasa del backbone ÷ 3", "backbone_lr 0.0003": "tasa del backbone × 3",
               "hidden 0 · head_width 0": "cabeza lineal", "hidden 1024x1024": "cabeza más grande",
-              "r256 weights · image_size 256": "256 píxeles", "weight_decay 0.05": "weight decay 0,05",
-              "drop_path_rate 0.1": "drop path 0,1"}
+              "r256 weights · image_size 256": "entrada de 256 píxeles", "weight_decay 0.05": "weight decay de 0,05",
+              "drop_path_rate 0.1": "drop path de 0,1"}
     screen = 2 * 0.446 * np.sqrt(4 / 3)  # one run against a 3-seed mean (see the report, section "umbral")
-    figure, axis = plt.subplots(figsize=(0.86 * WIDTH, 2.6), layout="constrained")
+    figure, axis = plt.subplots(figsize=(0.9 * WIDTH, 2.55), layout="constrained")
     axis.axvspan(-screen, screen, color=BAND, linewidth=0)
-    axis.axvline(0, color=INK, linewidth=0.6)
+    axis.axvline(0, color=INK, linewidth=0.7)
     limit = 6.0
     for row, (change, label) in enumerate(labels.items()):
-        part = changes[changes.change == change]
+        part = changes[changes.change == change].sort_values("delta")
+        previous, level = -np.inf, 0
         for _, run in part.iterrows():
             chosen = run.backbone in CHOSEN
-            axis.scatter(min(run.delta, limit), row, s=30 if chosen else 22, color=CHOSEN.get(run.backbone, GREY),
-                         edgecolor="white", linewidth=0.6, zorder=3 if chosen else 2)
+            x = min(run.delta, limit)
+            level = (level + 1) % 3 if x - previous < 0.13 else 0  # points that would overlap go one above the other
+            previous = x
+            axis.scatter(x, row - 0.22 * level, s=26, color=CHOSEN.get(run.backbone, GREY), edgecolor="white",
+                         linewidth=0.6, zorder=3 if chosen else 2)
             if run.delta > limit:
-                axis.annotate(f"+{comma(run.delta)} →", (limit, row), (limit - 0.1, row - 0.42), fontsize=8, ha="right",
-                              color=MUTED)
+                axis.annotate(f"+{comma(run.delta)}", (limit, row), xytext=(6, 0), textcoords="offset points",
+                              fontsize=8.5, va="center")
     axis.set_yticks(range(len(labels)), labels.values())
-    axis.invert_yaxis()
-    axis.set(xlim=(-2.2, limit + 0.3), ylim=(len(labels) - 0.45, -1.15),
-             xlabel="cambio del PMAE medio en validación (puntos): a la izquierda mejora")
+    axis.set(xlim=(-2.1, limit + 0.75), ylim=(len(labels) - 0.5, -0.7),
+             xlabel="cambio del PMAE medio en validación (puntos; negativo = mejora)")
     axis.grid(axis="y", visible=False)
     axis.tick_params(axis="y", length=0)
-    axis.text(0, -0.78, f"ruido entre semillas (±{comma(screen, 2)})", ha="center", fontsize=8, color=MUTED,
-              bbox={"facecolor": BAND, "edgecolor": "none", "pad": 1.5})
-    for model in ("v2", "dinov2_s"):
-        axis.scatter([], [], s=30, color=CHOSEN[model], label=NAMES[model])
-    axis.scatter([], [], s=22, color=GREY, label="otros finalistas")
-    axis.legend(loc="lower right", handletextpad=0.2, borderaxespad=0.3, labelspacing=0.3)
+    handles = [plt.Line2D([], [], marker="o", linestyle="", markersize=5, color=colour)
+               for colour in (CHOSEN["v2"], CHOSEN["dinov2_s"], GREY)] + [plt.Rectangle((0, 0), 1, 1, color=BAND)]
+    axis.legend(handles, [NAMES["v2"], NAMES["dinov2_s"], "otros finalistas", f"ruido entre semillas (±{comma(screen, 2)})"],
+                loc="lower right", handletextpad=0.5, handlelength=1.1, borderaxespad=0.2, labelspacing=0.3)
     save(figure, "receta-frente-al-ruido")
     return changes[["backbone", "change", "delta"]].round(2)
 
@@ -634,6 +700,13 @@ def figure_recipe() -> pd.DataFrame:
 # ---------------------------------------------------------------------------------------------------------------
 # Deployment
 # ---------------------------------------------------------------------------------------------------------------
+
+def edge_runs() -> pd.DataFrame:
+    """The device measurements of the models trained with the common recipe. The distilled DINOv2-S is the same
+    ``backbone`` in ``load_edge`` and the report gives its latency apart."""
+    edge = load_edge()
+    return edge[~edge.run.str.contains("kdfeat")]
+
 
 def precision(variant: str) -> str:
     return "int8" if variant.startswith("int8") else "16 bits" if variant.startswith(("w8a16", "mixed")) else "flotante"
@@ -643,7 +716,7 @@ def compatibility() -> pd.DataFrame:
     """For each model and phone, the fastest variant that keeps the accuracy (validation change below the tie
     threshold, measured on that phone) and runs wholly on the NPU; without one, the fastest accurate variant of
     any kind, which in practice runs on the CPU."""
-    edge = load_edge()
+    edge = edge_runs()
     edge = edge[edge.backbone.isin(RUNS) & edge.device.isin(PHONES) & (edge.val_delta < THRESHOLD)]
     rows = []
     for (model, device), part in edge.groupby(["backbone", "device"]):
@@ -663,20 +736,18 @@ def board() -> pd.DataFrame:
 
 
 def figure_compatibility() -> pd.DataFrame:
-    """Model x device grid: the test error of each model, what precision it needs to run accurately on each NPU and
-    how long it takes. The shade grows with the precision the NPU needs; grey cells run on the CPU."""
+    """Model x device grid: what precision each model needs to run accurately on each NPU and how long it takes. The
+    shade grows with the precision the NPU needs; white cells run on the CPU."""
     style()
     table = compatibility()
-    error = test_pmae()
     onboard = board()
     devices = [*PHONES.values(), "Arduino UNO Q"]
-    heads = ["Galaxy S25\ngama alta", "Galaxy S23\ngama alta\n(2023)", "Snapdragon\n7 Gen 4\ngama media",
-             "Galaxy A73\ngama media\n(2022)", "Arduino\nUNO Q\nsolo CPU"]
-    shades = {"int8": ("#d5cdf8", INK), "16 bits": ("#9887ef", "white"), "flotante": ("#553bc9", "white"),
-              "CPU": ("#e2e2e2", INK), "nada": ("white", MUTED)}
-    figure, axis = plt.subplots(figsize=(0.97 * WIDTH, 3.2), layout="constrained")
+    heads = ["Galaxy S25\n(gama alta)", "Galaxy S23\n(gama alta, 2023)", "Snapdragon 7 Gen 4\n(gama media)",
+             "Galaxy A73\n(gama media, 2022)", "Arduino UNO Q\n(placa)"]
+    shades = {"int8": ("#d5e0ea", INK), "16 bits": ("#94b1cb", INK), "flotante": ("#4a769e", "white"),
+              "CPU": ("white", INK), "nada": ("white", MUTED)}
+    figure, axis = plt.subplots(figsize=(0.99 * WIDTH, 2.75), layout="constrained")
     for row, model in enumerate(RUNS):
-        axis.text(-0.42, row + 0.5, comma(error[model]), ha="center", va="center", fontsize=9)
         for column, device in enumerate(devices):
             if device == "Arduino UNO Q":
                 kind, value = ("CPU", onboard.ms.get(model)) if model in onboard.index else ("nada", None)
@@ -684,78 +755,72 @@ def figure_compatibility() -> pd.DataFrame:
                 cell = table[(table.modelo == model) & (table.dispositivo == device)]
                 kind, value = (cell.iloc[0]["precisión"], cell.iloc[0]["ms"]) if len(cell) else ("nada", None)
             fill, ink = shades[kind]
-            axis.add_patch(plt.Rectangle((column + 0.03, row + 0.07), 0.94, 0.86, color=fill, linewidth=0))
-            axis.text(column + 0.5, row + 0.5, "—" if value is None else duration(value), ha="center", va="center",
+            axis.add_patch(plt.Rectangle((column, row), 1, 1, facecolor=fill, edgecolor="white", linewidth=1.2))
+            axis.text(column + 0.5, row + 0.52, "—" if value is None else duration(value), ha="center", va="center",
                       fontsize=9, color=ink)
-    axis.set(xlim=(-0.84, len(devices)), ylim=(len(RUNS), 0))
-    axis.set_xticks([-0.42, *(np.arange(len(devices)) + 0.5)], ["PMAE en\nprueba (%)", *heads], fontsize=8.5,
-                    linespacing=1.15)
+    axis.set(xlim=(0, len(devices)), ylim=(len(RUNS), 0))
+    axis.set_xticks(np.arange(len(devices)) + 0.5, heads, fontsize=8, linespacing=1.2)
     axis.set_yticks(np.arange(len(RUNS)) + 0.5, [NAMES[model] for model in RUNS], fontsize=9)
     axis.xaxis.tick_top()
-    axis.tick_params(length=0, pad=3)
+    axis.tick_params(length=0, pad=4)
     axis.grid(visible=False)
-    for spine in axis.spines.values():
-        spine.set_visible(False)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=shades[kind][0]) for kind in ("int8", "16 bits", "flotante", "CPU")]
-    figure.legend(handles, ["NPU con int8", "NPU con activaciones de 16 bits", "NPU en coma flotante", "solo CPU"],
-                  loc="outside lower center", ncol=4, handlelength=1.1, handleheight=1.1, columnspacing=1.3,
-                  handletextpad=0.5, fontsize=8.5)
+    for side, spine in axis.spines.items():  # the rules of the report's tables
+        spine.set_visible(side in ("top", "bottom"))
+        spine.set_color(INK)
+        spine.set_linewidth(0.7)
+    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=shades[kind][0], edgecolor=GREY if kind == "CPU" else "none",
+                             linewidth=0.6) for kind in ("int8", "16 bits", "flotante", "CPU")]
+    figure.legend(handles, ["NPU, int8", "NPU, activaciones de 16 bits", "NPU, coma flotante", "CPU"],
+                  loc="outside lower center", ncol=4, handlelength=1.1, handleheight=1.0, columnspacing=1.6,
+                  handletextpad=0.5)
     save(figure, "compatibilidad")
     return table.pivot(index="modelo", columns="dispositivo", values="ms").loc[list(RUNS), list(PHONES.values())].round(2)
 
 
 def figure_pareto() -> pd.DataFrame:
-    """Test error against latency on three devices in one plane. The error of a model does not depend on the
-    device, so each model is a row and each device a frontier: the frontier depends on the device."""
+    """Test error against latency on three devices, one panel each. The error of a model is the same on the three, so
+    each model keeps its height and only moves sideways; the staircase is the frontier of the device."""
     style()
     table = compatibility()
     error = test_pmae()
-    devices = {"Galaxy S25": ("o", table[table.dispositivo == "Galaxy S25"].set_index("modelo")),
-               "Galaxy A73": ("s", table[table.dispositivo == "Galaxy A73"].set_index("modelo")),
-               "Arduino UNO Q": ("^", board().assign(**{"precisión": "placa"}))}
-    figure, axis = plt.subplots(figsize=(WIDTH, 3.9), layout="constrained")
-    nudge = {"deit_t": 4, "v4m": -3.5, "v4hm": -3}  # points: three rows closer than a line of text
-    for model, value in error.items():
-        axis.axhline(value, color=GRID, linewidth=0.6, zorder=0)
-        axis.annotate(f"{SHORT[model]}  {comma(value)}", (1, value), xycoords=("axes fraction", "data"),
-                      xytext=(5, nudge.get(model, 0)), textcoords="offset points", va="center", fontsize=8.5,
-                      fontweight="bold" if model in CHOSEN else "normal", color=INK if model in CHOSEN else MUTED)
+    devices = {"Galaxy S25": ("(a) Galaxy S25", table[table.dispositivo == "Galaxy S25"].set_index("modelo")),
+               "Galaxy A73": ("(b) Galaxy A73", table[table.dispositivo == "Galaxy A73"].set_index("modelo")),
+               "Arduino UNO Q": ("(c) Arduino UNO Q", board().assign(**{"precisión": "CPU"}))}
+    limits = {"Galaxy S25": (0.1, 60), "Galaxy A73": (0.25, 9000), "Arduino UNO Q": (25, 30000)}
+    figure, axes = plt.subplots(1, 3, figsize=(WIDTH, 3.0), sharey=True, layout="constrained")
     rows = {}
-    for device, (marker, part) in devices.items():
+    for axis, (device, (title, part)) in zip(axes, devices.items()):
         points = pd.DataFrame({"ms": part.ms, "PMAE": error, "cpu": part["precisión"] == "CPU"}).dropna()
         ordered = points.sort_values("ms")
         frontier = ordered[ordered.PMAE.cummin() == ordered.PMAE]
-        axis.plot(frontier.ms, frontier.PMAE, color=INK, linewidth=0.8, zorder=1)
+        low, high = limits[device]
+        axis.step([*frontier.ms, high], [*frontier.PMAE, frontier.PMAE.iloc[-1]], where="post", color=INK, linewidth=0.8,
+                  zorder=1)
         for model, point in points.iterrows():
-            colour = CHOSEN.get(model, GREY)
-            axis.scatter(point.ms, point.PMAE, s=44 if marker != "s" else 36, marker=marker, zorder=3, linewidth=1.2,
-                         edgecolor=colour, color="white" if point.cpu else colour)
+            colour = CHOSEN.get(model, "#7d7d7d")
+            axis.scatter(point.ms, point.PMAE, s=30, zorder=3, linewidth=1.3, edgecolor=colour,
+                         color="white" if point.cpu else colour)
+            if model in CHOSEN:
+                axis.annotate(duration(point.ms), (point.ms, point.PMAE), xytext=(0, 6 if model == "v2" else -7),
+                              textcoords="offset points", ha="center", va="bottom" if model == "v2" else "top", fontsize=8.5)
+        ticks = [tick for tick in (1, 10, 100, 1000, 10000) if low <= tick <= high]
+        axis.set(xscale="log", xlim=(low, high), title=title, xlabel="latencia por foto")
+        axis.set_xticks(ticks, [f"{tick / 1000:.0f} s" if tick >= 1000 else f"{tick} ms" if len(ticks) < 4 or tick != 10 else ""
+                                for tick in ticks])
+        axis.minorticks_off()
         rows[device] = points.assign(frontera=points.index.isin(frontier.index))
-    top, bottom = error.max(), error.min()
-    names = {"Galaxy S25": "Galaxy S25\ngama alta, NPU", "Galaxy A73": "Galaxy A73\ngama media de 2022",
-             "Arduino UNO Q": "Arduino UNO Q\nplaca, solo CPU"}
-    for device, points in rows.items():  # the two ends of each frontier, with their latency
-        light, heavy = points.loc["v2"], points.loc["dinov2_l"]
-        axis.annotate(duration(light.ms), (light.ms, top), xytext=(0, 6), textcoords="offset points", ha="center",
-                      va="bottom", fontsize=8, color=MUTED)
-        axis.annotate(duration(heavy.ms), (heavy.ms, bottom), xytext=(0, -7), textcoords="offset points", ha="center",
-                      va="top", fontsize=8, color=MUTED)
-        if device == "Galaxy A73":
-            axis.annotate(names[device], (heavy.ms, bottom), xytext=(14, -19), textcoords="offset points", ha="right",
-                          va="top", fontsize=8.5, linespacing=1.15)
-        else:
-            axis.annotate(names[device], (light.ms, top), xytext=(-8, 18), textcoords="offset points", ha="left",
-                          va="bottom", fontsize=8.5, linespacing=1.15)
-    hollow = rows["Galaxy A73"][rows["Galaxy A73"].cpu].sort_values("ms").iloc[0]
-    axis.annotate("hueco: sin NPU,\ncorre en la CPU", (hollow.ms, hollow.PMAE), xytext=(-9, -5),
-                  textcoords="offset points", ha="right", va="top", fontsize=8, color=MUTED, linespacing=1.15)
-    axis.set(xscale="log", xlim=(0.14, 16000), ylim=(bottom - 1.55, top + 1.5),
-             xlabel="latencia por foto (escala logarítmica)", ylabel="PMAE medio en prueba (%)")
-    axis.set_xticks([1, 10, 100, 1000, 10000], ["1 ms", "10 ms", "100 ms", "1 s", "10 s"])
-    axis.set_yticks(range(17, 23))
-    axis.grid(axis="y", visible=False)
-    axis.tick_params(axis="x", which="minor", length=1.5, width=0.4)
-    save(figure, "pareto-dispositivos")
+    axes[0].set(ylabel="PMAE medio en prueba (%)", ylim=(16.1, 23.2))
+    axes[0].set_yticks(range(17, 23))
+    nudge = {"deit_t": 5.5, "v4m": -3.5, "v4hm": -5}  # points: three rows closer than a line of text
+    for model, value in error.items():
+        axes[-1].annotate(SHORT[model], (1, value), xycoords=("axes fraction", "data"), xytext=(4, nudge.get(model, 0)),
+                          textcoords="offset points", va="center", fontsize=8.5, color=INK if model in CHOSEN else MUTED)
+    handles = [plt.Line2D([], [], marker="o", linestyle="", markersize=5.5, color=MUTED),
+               plt.Line2D([], [], marker="o", linestyle="", markersize=5.2, color="white", markeredgecolor=MUTED,
+                          markeredgewidth=1.3), plt.Line2D([], [], color=INK, linewidth=0.8)]
+    figure.legend(handles, ["en la NPU", "en la CPU", "frontera"], loc="outside lower center", ncol=3, handletextpad=0.4,
+                  columnspacing=2)
+    save(figure, "frontera-dispositivos")
     return pd.concat(rows)
 
 
@@ -818,7 +883,7 @@ def useful_levels(tensors: pd.DataFrame, bits: int = 8) -> pd.Series:
 def quantization() -> pd.DataFrame:
     """Per model: the useful levels of its worst-treated activation with 8 and 16 bits, and the accuracy change
     measured on the Galaxy S25 NPU with int8 (min-max) and with 16-bit activations."""
-    edge = load_edge()
+    edge = edge_runs()
     edge = edge[(edge.device == "Samsung Galaxy S25 (Family)") & (edge.unit == "npu")]
     rows = {}
     for model in [*RUNS, "dinov3_l"]:
@@ -834,61 +899,53 @@ def quantization() -> pd.DataFrame:
 
 def figure_quantization() -> pd.DataFrame:
     """Why int8 breaks some models: (a) the values of the worst-treated activation of MobileNetV2 and DINOv2-S on
-    the 255 levels of int8; (b) useful levels against the accuracy change measured on the phone, with 8 bits and,
-    following the arrow, with 16-bit activations."""
+    the 255 levels of int8; (b) accuracy lost on the phone against the useful levels of that activation, with 8 bits
+    and, following the line, with 16-bit activations."""
     style()
     table = quantization()
-    figure = plt.figure(figsize=(WIDTH, 3.0), layout="constrained")
-    grid = figure.add_gridspec(2, 2, width_ratios=[1, 1.5])
+    figure = plt.figure(figsize=(WIDTH, 3.05), layout="constrained")
+    grid = figure.add_gridspec(2, 2, width_ratios=[1, 1.75], wspace=0.05)
     for row, model in enumerate(("v2", "dinov2_s")):
         axis = figure.add_subplot(grid[row, 0])
         tensors = activation_levels(model)
         worst = tensors.loc[useful_levels(tensors).idxmin()]
         levels = (np.asarray(worst["muestra"]) - worst["min"]) / (worst["max"] - worst["min"]) * 255
         axis.hist(levels, bins=np.arange(0, 256, 2.5), color=CHOSEN[model], linewidth=0)
-        axis.set(xlim=(0, 255), yticks=[], title="(a) La activación peor tratada" if row == 0 else "")
+        axis.set(xlim=(0, 255), yticks=[], title="(a) Valores en los niveles de int8" if row == 0 else "")
         axis.set_xticks([0, 64, 128, 192, 255])
         axis.grid(visible=False)
         axis.spines["left"].set_visible(False)
-        axis.text(0.02, 0.93, f"{NAMES[model]}\n{comma(table.loc[model, 'niveles int8'])} niveles útiles",
-                  transform=axis.transAxes, va="top", fontsize=8.5, linespacing=1.2)
+        axis.text(0.0, 0.95, f"{NAMES[model]}:\n{comma(table.loc[model, 'niveles int8'])} niveles",
+                  transform=axis.transAxes, va="top", fontsize=8.5, linespacing=1.25)
         if row == 1:
-            axis.set_xlabel("nivel de int8 (0 = mínimo, 255 = máximo)")
+            axis.set_xlabel("nivel (0 = mínimo, 255 = máximo)")
     axis = figure.add_subplot(grid[:, 1])
-    order = table["niveles int8"].astype(float).sort_values(ascending=False).index
-    dark = "#4d4d4d"
-
-    def loss(value: float) -> str:
-        return ("+" if value >= 0.05 else "−" if value <= -0.05 else "") + comma(abs(value))
-
-    for row, model in enumerate(order):
-        values = table.loc[model]
-        before = values["cambio int8"]
-        axis.scatter(values["niveles int8"], row, s=36, zorder=3, color=RED if before >= THRESHOLD else dark,
-                     edgecolor="white", linewidth=0.6)
-        axis.annotate(loss(before), (values["niveles int8"], row), xytext=(-6, 0), textcoords="offset points",
-                      ha="right", va="center", fontsize=8.5)
-        after = values["cambio int16"]
+    axis.axhspan(-0.75, THRESHOLD, color=BAND, linewidth=0)
+    places = {"v2": (0, -10, "center"), "deit_t": (0, 9, "center"), "v4m": (-7, -4, "right"), "v4hm": (-7, 2, "right"),
+              "swin_t": (-7, 2, "right"), "dinov2_s": (-3, -14, "right"), "dinov2_l": (-7, 3, "right"), "dinov3_l": (3, -11, "center")}
+    for model, values in table.iterrows():
+        colour, before, after = CHOSEN.get(model, "#7d7d7d"), values["cambio int8"], values["cambio int16"]
+        axis.scatter(values["niveles int8"], before, s=34, zorder=3, color=colour, edgecolor="white", linewidth=0.7)
+        x, y, align = places[model]
+        axis.annotate(SHORT[model], (values["niveles int8"], before), xytext=(x, y), textcoords="offset points", ha=align,
+                      va="center", fontsize=8.5)
         if pd.notna(after):
-            axis.plot([values["niveles int8"], values["niveles int16"]], [row, row], color=GREY, linewidth=1, zorder=1)
-            axis.scatter(values["niveles int16"], row, s=30, marker="s", zorder=3, linewidth=1.3, color="white",
-                         edgecolor=RED if after >= THRESHOLD else dark)
-            axis.annotate(loss(after), (values["niveles int16"], row), xytext=(6, 0), textcoords="offset points",
-                          ha="left", va="center", fontsize=8.5)
-    axis.set_yticks(range(len(order)), [SHORT[model] for model in order])
-    axis.set(xscale="log", xlim=(0.0004, 40000), ylim=(len(order) - 0.4, -0.6),
-             xlabel="niveles útiles de la activación peor tratada", title="(b) Niveles útiles y pérdida en el móvil")
-    axis.set_xticks([0.01, 1, 100, 10000], ["0,01", "1", "100", "10.000"])
+            axis.plot([values["niveles int8"], values["niveles int16"]], [before, after], color=colour, linewidth=0.8,
+                      alpha=0.65, zorder=1)
+            axis.scatter(values["niveles int16"], after, s=26, marker="s", zorder=3, linewidth=1.3, color="white",
+                         edgecolor=colour)
+    axis.set_xscale("log")
+    axis.set_yscale("symlog", linthresh=2, linscale=0.7)
+    axis.set(xlim=(0.002, 9000), ylim=(-0.75, 190), xlabel="niveles útiles de la activación peor tratada",
+             ylabel="pérdida de PMAE medio (puntos)", title="(b) Pérdida medida en el Galaxy S25")
+    axis.set_xticks([0.01, 0.1, 1, 10, 100, 1000], ["0,01", "0,1", "1", "10", "100", "1.000"])
+    axis.set_yticks([0, 1, 5, 10, 50, 100], ["0", "1", "5", "10", "50", "100"])
     axis.minorticks_off()
-    axis.grid(axis="y", visible=False)
-    axis.tick_params(axis="y", length=0)
-    handles = [plt.Line2D([], [], marker="o", linestyle="", markersize=5.5, color=MUTED, markeredgecolor="white"),
-               plt.Line2D([], [], marker="s", linestyle="", markersize=5, color="white", markeredgecolor=MUTED,
-                          markeredgewidth=1.3),
-               plt.Line2D([], [], marker="o", linestyle="", markersize=5.5, color=RED, markeredgecolor="white"),
-               plt.Line2D([], [], marker="o", linestyle="", markersize=5.5, color=dark, markeredgecolor="white")]
-    axis.legend(handles, ["int8", "activaciones de 16 bits", "pierde precisión", "la conserva"], loc="upper left",
-                handletextpad=0.1, borderaxespad=0.2, labelspacing=0.25, fontsize=8)
+    handles = [plt.Line2D([], [], marker="o", linestyle="", markersize=5.5, color=MUTED),
+               plt.Line2D([], [], marker="s", linestyle="", markersize=4.8, color="white", markeredgecolor=MUTED,
+                          markeredgewidth=1.3), plt.Rectangle((0, 0), 1, 1, color=BAND)]
+    axis.legend(handles, ["int8 min–max", "activaciones de 16 bits", "conserva la precisión"], loc="upper right",
+                handletextpad=0.5, handlelength=1.0, borderaxespad=0.1, labelspacing=0.3)
     save(figure, "niveles-cuantizacion")
     return table
 
@@ -900,7 +957,7 @@ VARIANTS = {"fp32 LiteRT": "flotante\npesos fp32", "fp16 LiteRT": "flotante\npes
 def variants(models=(*RUNS, "dinov3_l")) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Model x variant on the Galaxy S25 NPU: the change of the validation mean PMAE against the float ONNX model
     (points) and the latency (ms). A missing loss with a latency is a variant that ran and gave invalid outputs."""
-    edge = load_edge()
+    edge = edge_runs()
     edge = edge[(edge.device == "Samsung Galaxy S25 (Family)") & (edge.unit == "npu") & edge.variant.isin(VARIANTS)]
     loss = edge.pivot(index="backbone", columns="variant", values="val_delta").reindex(index=models, columns=VARIANTS)
     latency = edge.pivot(index="backbone", columns="variant", values="latency_ms").reindex(index=models, columns=VARIANTS)
@@ -909,47 +966,43 @@ def variants(models=(*RUNS, "dinov3_l")) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def figure_variants() -> pd.DataFrame:
     """What each numerical variant costs each model on the phone: accuracy lost (the number and the shade) and
-    latency. White cells keep the accuracy; the redder, the more is lost."""
+    latency. White cells keep the accuracy; the darker, the more is lost."""
     style()
     loss, latency = variants()
-    steps = [(THRESHOLD, "white", INK), (5, "#f9d4d3", INK), (20, "#ee9190", INK), (60, "#dc3c3d", "white"),
-             (np.inf, "#9e1c1d", "white")]
-    figure, axis = plt.subplots(figsize=(WIDTH, 3.55), layout="constrained")
+    steps = [(THRESHOLD, "white", INK), (5, "#f6e3da", INK), (20, "#e9bfaa", INK), (60, "#cf8064", INK),
+             (np.inf, "#a5452e", "white")]
+    figure, axis = plt.subplots(figsize=(0.97 * WIDTH, 3.45), layout="constrained")
     for row, model in enumerate(loss.index):
-        row += 0.3 * (model == "dinov3_l")  # the discarded model, apart
         for column, variant in enumerate(loss.columns):
             lost, time = loss.loc[model, variant], latency.loc[model, variant]
-            box = {"xy": (column + 0.03, row + 0.06), "width": 0.94, "height": 0.88}
             if pd.isna(time):
                 axis.text(column + 0.5, row + 0.5, "—", ha="center", va="center", color=MUTED)
                 continue
             if pd.isna(lost):
-                axis.add_patch(plt.Rectangle(**box, facecolor="white", edgecolor=GREY, hatch="////", linewidth=0))
-                axis.text(column + 0.5, row + 0.5, "salida\nno válida", ha="center", va="center", fontsize=8,
-                          linespacing=1.05, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
+                axis.text(column + 0.5, row + 0.5, "salida\nno válida", ha="center", va="center", fontsize=8.5,
+                          linespacing=1.05)
                 continue
             fill, ink = next((fill, ink) for limit, fill, ink in steps if lost < limit)
-            axis.add_patch(plt.Rectangle(**box, facecolor=fill, edgecolor=GRID if fill == "white" else fill,
-                                         linewidth=0.6 if fill == "white" else 0))
+            axis.add_patch(plt.Rectangle((column, row), 1, 1, facecolor=fill, edgecolor="white", linewidth=1.2))
             sign = "+" if lost >= 0.005 else "−" if lost <= -0.005 else ""
             axis.text(column + 0.5, row + 0.36, sign + comma(abs(lost), 2 if abs(lost) < 10 else 1), ha="center",
-                      va="center", fontsize=9, color=ink, fontweight="bold" if lost < THRESHOLD else "normal")
-            axis.text(column + 0.5, row + 0.72, duration(time), ha="center", va="center", fontsize=7.5, color=ink)
-    axis.set(xlim=(0, len(loss.columns)), ylim=(len(loss) + 0.36, 0))
-    axis.set_xticks(np.arange(len(loss.columns)) + 0.5, VARIANTS.values(), fontsize=8.5, linespacing=1.15)
-    axis.set_yticks([row + 0.5 + 0.3 * (model == "dinov3_l") for row, model in enumerate(loss.index)],
-                    [NAMES[model] + ("\n(descartado)" if model == "dinov3_l" else "") for model in loss.index],
-                    linespacing=1.1)
+                      va="center", fontsize=9.5, color=ink, fontweight="bold" if lost < THRESHOLD else "normal")
+            axis.text(column + 0.5, row + 0.75, duration(time), ha="center", va="center", fontsize=8, color=ink)
+    axis.set(xlim=(0, len(loss.columns)), ylim=(len(loss), 0))
+    axis.set_xticks(np.arange(len(loss.columns)) + 0.5, VARIANTS.values(), fontsize=8.5, linespacing=1.2)
+    axis.set_yticks(np.arange(len(loss)) + 0.5, [NAMES[model] for model in loss.index])
     axis.xaxis.tick_top()
-    axis.tick_params(length=0, pad=3)
+    axis.tick_params(length=0, pad=4)
     axis.grid(visible=False)
-    for spine in axis.spines.values():
-        spine.set_visible(False)
-    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=fill, edgecolor=GREY if fill == "white" else fill, linewidth=0.6)
+    for side, spine in axis.spines.items():
+        spine.set_visible(side in ("top", "bottom"))
+        spine.set_color(INK)
+        spine.set_linewidth(0.7)
+    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=fill, edgecolor=GREY if fill == "white" else "none", linewidth=0.6)
                for _, fill, _ in steps]
-    figure.legend(handles, ["conserva la precisión (< 0,73)", "pierde menos de 5 puntos", "menos de 20", "menos de 60",
-                            "60 o más"], loc="outside lower center", ncol=5, handlelength=1.1, handleheight=1.1,
-                  columnspacing=1.1, handletextpad=0.5, fontsize=8)
+    figure.legend(handles, ["menos de 0,73 puntos", "hasta 5", "hasta 20", "hasta 60", "más de 60"],
+                  loc="outside lower center", ncol=5, handlelength=1.1, handleheight=1.0, columnspacing=1.5,
+                  handletextpad=0.5)
     save(figure, "cuantizacion-variantes")
     return pd.concat({"pérdida": loss.round(2), "ms": latency.round(2)})
 
@@ -962,7 +1015,7 @@ def cost_proxies() -> pd.DataFrame:
     runs = load_runs()
     final = finalists(runs, [Path(run).name for model, run in RUNS.items() if model != "dinov2_l"])
     costs = backbone_costs(final, level=None, repeats=1).loc[[model for model in RUNS if model != "dinov2_l"]]
-    edge = load_edge()
+    edge = edge_runs()
     edge = edge[(edge.device == "Samsung Galaxy S25 (Family)") & (edge.variant == "fp32 LiteRT")]
     latency = edge.pivot(index="backbone", columns="unit", values="latency_ms").loc[costs.index]
     latency["placa"] = board().ms
@@ -1019,39 +1072,37 @@ def adaptation_ladder() -> pd.DataFrame:
 
 
 def figure_ladder() -> pd.DataFrame:
-    """How much has to be adapted to learn a new camera: one row per rung, from nothing to the trained layers."""
+    """How much has to be adapted to learn a new camera: the error after each option, from nothing to the trained
+    layers, with the parameters each one trains."""
     style()
     table = adaptation_ladder()
-    steps = ["sin adaptar", "escala", "encuadre", "cabeza", "LoRA y cabeza", "capas de\nla receta"]
-    trained = ["nada", "5 factores", "1 recorte"] + [
-        " / ".join(comma(table.loc[model, column] / 1e6, 2) for model in ("v2", "dinov2_s")) + " M"
-        for column in ("parámetros cabeza", "parámetros LoRA", "parámetros completo")]
-    figure, axis = plt.subplots(figsize=(0.8 * WIDTH, 2.75), layout="constrained")
+    steps = {"sin adaptar": None, "escala": None, "encuadre": None, "cabeza": "parámetros cabeza",
+             "LoRA y cabeza": "parámetros LoRA", "capas de\nla receta": "parámetros completo"}
+    figure, axis = plt.subplots(figsize=(0.92 * WIDTH, 2.95), layout="constrained")
     constant = table["constante"].iloc[0]
-    axis.axvline(constant, color=MUTED, linewidth=0.7, linestyle=(0, (4, 2)))
-    axis.text(constant + 1.2, len(steps) - 0.62, f"predecir siempre\nla mediana: {comma(constant)}", fontsize=8, color=MUTED,
-              va="center", linespacing=1.15)
-    for row, step in enumerate(steps):
-        small, large = table.loc["dinov2_s", step], table.loc["v2", step]
-        axis.plot([small, large], [row, row], color=GREY, linewidth=1.2, zorder=1)
-        for model, value, side in (("dinov2_s", small, "right"), ("v2", large, "left")):
-            axis.scatter(value, row, s=34, color=CHOSEN[model], zorder=3, edgecolor="white", linewidth=0.6)
-            axis.annotate(comma(value), (value, row), xytext=(6 if side == "left" else -6, 0),
-                          textcoords="offset points", ha=side, va="center", fontsize=8.5,
-                          bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6})
-    axis.set_yticks(range(len(steps)), [f"{step.replace(chr(10), ' ')}\n" for step in steps])
-    for row, count in enumerate(trained):
-        axis.annotate(count, (0, row), xycoords=("axes fraction", "data"), xytext=(-6, -6), textcoords="offset points",
-                      ha="right", va="center", fontsize=8, color=MUTED)
-    axis.invert_yaxis()
-    axis.set(xlim=(0, 99), ylim=(len(steps) - 0.25, -0.75), xlabel="PMAE medio en NutritionVerse-Real (%)")
+    axis.axvline(constant, color=MUTED, linewidth=0.8, linestyle=(0, (5, 3)), zorder=1)
+    axis.annotate(f"predecir siempre\nla mediana: {comma(constant)}", (constant, len(steps) - 0.5), xytext=(4, 2),
+                  textcoords="offset points", fontsize=8.5, color=MUTED, va="bottom", linespacing=1.2)
+    for row, (step, count) in enumerate(steps.items()):
+        for shift, model in ((-0.19, "v2"), (0.19, "dinov2_s")):
+            value = table.loc[model, step]
+            axis.barh(row + shift, value, height=0.34, color=CHOSEN[model], zorder=2)
+            inside = step == "encuadre"  # there the line of the constant prediction runs next to the bar
+            axis.annotate(comma(value), (value, row + shift), xytext=(-3 if inside else 3, -0.5), va="center",
+                          textcoords="offset points", ha="right" if inside else "left", fontsize=8.5,
+                          color="white" if inside else INK, zorder=3)
+            trained = "0" if count is None else comma(table.loc[model, count] / 1e6, 2)
+            axis.annotate(trained, (1, row + shift), xycoords=("axes fraction", "data"), xytext=(38, 0),
+                          textcoords="offset points", ha="right", va="center", fontsize=8.5)
+    axis.annotate("millones de\nparámetros\nentrenados", (1, -0.62), xycoords=("axes fraction", "data"), xytext=(38, 0),
+                  textcoords="offset points", ha="right", va="bottom", fontsize=8.5, linespacing=1.15)
+    axis.set_yticks(range(len(steps)), [step.replace("\n", " ") for step in steps])
+    axis.set(xlim=(0, 97), ylim=(len(steps) - 0.45, -0.6), xlabel="PMAE medio en NutritionVerse-Real (%)")
     axis.grid(axis="y", visible=False)
     axis.tick_params(axis="y", length=0)
-    first = table.loc["dinov2_s", steps[0]], table.loc["v2", steps[0]]
-    axis.annotate(NAMES["dinov2_s"], (first[0], 0), xytext=(-4, 9), textcoords="offset points", ha="right", fontsize=8.5,
-                  fontweight="bold")
-    axis.annotate(NAMES["v2"], (first[1], 0), xytext=(-2, 9), textcoords="offset points", ha="left", fontsize=8.5,
-                  fontweight="bold")
+    handles = [plt.Rectangle((0, 0), 1, 1, color=CHOSEN[model]) for model in ("v2", "dinov2_s")]
+    axis.legend(handles, [NAMES["v2"], NAMES["dinov2_s"]], loc="lower left", bbox_to_anchor=(-0.01, 1.0), ncol=2,
+                handlelength=1.0, handleheight=0.9, handletextpad=0.5, columnspacing=1.5, borderaxespad=0.2)
     save(figure, "escalera-adaptacion")
     return table.drop(columns=[c for c in table if c.startswith("parámetros")]).astype(float).round(1).join(
         table[[c for c in table if c.startswith("parámetros")]])
@@ -1088,44 +1139,43 @@ def two_cameras() -> pd.DataFrame:
 
 
 def figure_two_cameras() -> pd.DataFrame:
-    """Serving two cameras with one model: the error of every option on Nutrition5k and on NutritionVerse-Real.
-    The first five rows scale the users' adapter from 0 to 100 %; the last four are the real options."""
+    """Serving two cameras: each option placed by its error on Nutrition5k and on NutritionVerse-Real. The line joins
+    the starting model and the one federated among users, with the adapter at 25, 50 and 75 %."""
     style()
     table = two_cameras()
-    rows = {"modelo de partida": "modelo de partida", "interpolar 0.25": "adaptador al 25 %",
-            "interpolar 0.5": "adaptador al 50 %", "interpolar 0.75": "adaptador al 75 %",
-            "solo usuarios": "federado entre usuarios", "FedAvg con Nutrition5k": "FedAvg con Nutrition5k",
-            "FedNova con Nutrition5k": "FedNova con Nutrition5k", "adaptador aparte": "dos adaptadores",
-            "fotos juntas": "fotos juntas, sin federar"}
-    figure, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.15), sharey=True, layout="constrained")
-    for axis, model in zip(axes, ("dinov2_s", "v2")):
+    names = {"modelo de partida": "partida", "solo usuarios": "solo usuarios",
+             "FedAvg con Nutrition5k": "FedAvg", "FedNova con Nutrition5k": "FedNova",
+             "adaptador aparte": "dos adaptadores", "fotos juntas": "fotos juntas"}
+    places = {"modelo de partida": (7, 3, "left"), "solo usuarios": (0, -8, "center"), "FedAvg con Nutrition5k": (8, 0, "left"),
+              "FedNova con Nutrition5k": (8, 2, "left"), "adaptador aparte": (-6, -1, "right"), "fotos juntas": (8, -5, "left")}
+    path = ["modelo de partida", "interpolar 0.25", "interpolar 0.5", "interpolar 0.75", "solo usuarios"]
+    figure, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.2), sharex=True, sharey=True, layout="constrained")
+    for axis, (title, model) in zip(axes, (("(a) DINOv2-S", "dinov2_s"), ("(b) MobileNetV2", "v2"))):
         part = table[table.modelo == model].set_index("opción")
-        for row, option in enumerate(rows):
-            row += 0.5 * (row > 4)  # a gap between the scaled adapter and the real options
-            own, other = part.loc[option, "N5k"], part.loc[option, "NV-Real"]
-            axis.plot([own, other], [row, row], color=GREY, linewidth=1, zorder=1)
-            axis.scatter(own, row, s=34, zorder=3, color="white", edgecolor=INK, linewidth=1.2)
-            axis.scatter(other, row, s=34, marker="D", zorder=4, color=CHOSEN[model], edgecolor="white", linewidth=0.6)
-            for value, side in ((min(own, other), "right"), (max(own, other), "left")):
-                axis.annotate(comma(value), (value, row), xytext=(6 if side == "left" else -6, 0),
-                              textcoords="offset points", ha=side, va="center", fontsize=8.5)
-        axis.set(xscale="log", xlim=(11.5, 235), title=NAMES[model], xlabel="PMAE medio (%)")
-        axis.set_xticks([20, 40, 80, 160], ["20", "40", "80", "160"])
+        axis.plot(part.loc[path, "N5k"], part.loc[path, "NV-Real"], color=GREY, linewidth=1, marker="o", markersize=3,
+                  zorder=1)
+        for option, name in names.items():
+            x, y = part.loc[option, "N5k"], part.loc[option, "NV-Real"]
+            hollow = option == "adaptador aparte"
+            axis.scatter(x, y, s=34, zorder=3, linewidth=1.4, edgecolor=CHOSEN[model],
+                         color="white" if hollow else CHOSEN[model])
+            dx, dy, align = places[option]
+            axis.annotate(name, (x, y), xytext=(dx, dy), textcoords="offset points", ha=align,
+                          va="top" if option == "solo usuarios" else "center", fontsize=8.5, linespacing=1.1)
+        for option, share in zip(path[1:4], ("25 %", "50 %", "75 %")):
+            axis.annotate(share, (part.loc[option, "N5k"], part.loc[option, "NV-Real"]), xytext=(5, 4),
+                          textcoords="offset points", fontsize=8, color=MUTED)
+        axis.set(xscale="log", yscale="log", xlim=(7, 210), ylim=(16.5, 112), title=title,
+                 xlabel="PMAE medio en Nutrition5k (%)")
+        axis.set_xticks([10, 20, 40, 80, 160], ["10", "20", "40", "80", "160"])
+        axis.set_yticks([20, 40, 80], ["20", "40", "80"])
         axis.minorticks_off()
-        axis.grid(axis="y", visible=False)
-        axis.tick_params(axis="y", length=0)
-    axes[0].set_yticks([row + 0.5 * (row > 4) for row in range(len(rows))], rows.values())
-    axes[0].set_ylim(len(rows) + 0.1, -0.6)
-    handles = [plt.Line2D([], [], marker="o", linestyle="", markersize=5.5, color="white", markeredgecolor=INK,
-                          markeredgewidth=1.2),
-               plt.Line2D([], [], marker="D", linestyle="", markersize=5.5, color=MUTED, markeredgecolor="white")]
-    figure.legend(handles, ["en la prueba de Nutrition5k", "en la validación de NutritionVerse-Real"],
-                  loc="outside lower center", ncol=2, handletextpad=0.2, columnspacing=2)
+    axes[0].set_ylabel("PMAE medio en NutritionVerse-Real (%)")
     save(figure, "dos-camaras")
     return table.round(1)
 
 
-STAGES = {"partida": "sin\nadaptar", "local": "cada cliente\nsolo", "fedavg": "federado,\n1 media\npor época",
+STAGES = {"partida": "sin\nadaptar", "local": "cada uno\nsolo", "fedavg": "federado,\n1 media\npor época",
           "fedavg ¼": "federado,\n4 medias\npor época", "central": "fotos\njuntas"}
 
 
@@ -1176,41 +1226,27 @@ def figure_why_federate() -> pd.DataFrame:
     style()
     table = collaboration()
     stages = list(STAGES)
-    panels = {"silos": ("(a) Tres centros", "cientos o miles de fotos cada uno"),
-              "users": ("(b) Ocho usuarios", "unas 80 fotos cada uno")}
-    figure, axes = plt.subplots(1, 2, figsize=(WIDTH, 3.25), sharey=True, layout="constrained")
-    for axis, (scenario, (title, photos)) in zip(axes, panels.items()):
-        axis.axvspan(1.5, 3.5, color=BAND, linewidth=0)
-        for model in ("v2", "dinov2_s"):
+    panels = {"silos": "(a) Tres centros, cientos o miles de fotos", "users": "(b) Ocho usuarios, unas 80 fotos cada uno"}
+    figure, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.95), sharey=True, layout="constrained")
+    for axis, (scenario, title) in zip(axes, panels.items()):
+        for shift, model in ((-0.2, "v2"), (0.2, "dinov2_s")):
             part = table[(table.escenario == scenario) & (table.modelo == model)].set_index("etapa")
             values = part.loc[stages, "PMAE"]
-            axis.plot(range(len(stages)), values, color=CHOSEN[model], marker="o", markersize=4.5, zorder=3,
-                      label=NAMES[model])
-            above = model == "v2"
+            axis.bar(np.arange(len(stages)) + shift, values, width=0.36, color=CHOSEN[model], label=NAMES[model], zorder=2)
             clients = part.loc["local", "clientes"] if scenario == "users" else []
-            axis.scatter(np.full(len(clients), 1 + (0.14 if above else -0.14)), clients, s=7, color=CHOSEN[model],
-                         alpha=0.6, linewidths=0, zorder=2)
+            axis.scatter(np.full(len(clients), 1 + shift), clients, s=9, color="white", edgecolor=INK, linewidth=0.7, zorder=3)
             for x, value in enumerate(values):
-                if x == 0 and scenario == "silos" and not above:
-                    continue  # the two start points coincide (56,1 and 56,4): one label is enough
-                if x == 0 and not above:  # under the start point, clear of the line that leaves it
-                    axis.annotate(comma(value), (x, value), xytext=(6, -9), textcoords="offset points", ha="right",
-                                  va="top", fontsize=8.5)
-                    continue
-                if x == 1 and scenario == "users":  # beside the users' dots, not over them
-                    axis.annotate(comma(value), (x, value), xytext=(15 if above else -15, 0), textcoords="offset points",
-                                  ha="left" if above else "right", va="center", fontsize=8.5)
-                    continue
-                axis.annotate(comma(value), (x, value), xytext=(0, 6 if above else -6), textcoords="offset points",
-                              ha="center", va="bottom" if above else "top", fontsize=8.5)
-        axis.set_xticks(range(len(stages)), STAGES.values(), fontsize=8, linespacing=1.1)
-        axis.set(title=title, xlim=(-0.45, len(stages) - 0.5), ylim=(0, 97))
+                top = max([value, *clients]) if x == 1 else value
+                axis.annotate(f"{value:.0f}", (x + shift, top), xytext=(0, 2.5), textcoords="offset points", ha="center",
+                              fontsize=8.5)
+        axis.set_xticks(range(len(stages)), STAGES.values(), fontsize=8.5, linespacing=1.15)
+        axis.set(title=title, xlim=(-0.5, len(stages) - 0.5), ylim=(0, 95))
         axis.grid(axis="x", visible=False)
         axis.tick_params(axis="x", length=0)
-        axis.text(0.985, 0.975, photos, transform=axis.transAxes, ha="right", va="top", fontsize=8.5, color=MUTED)
     axes[0].set_ylabel("PMAE medio (%)")
-    axes[0].legend(loc="upper right", bbox_to_anchor=(1.0, 0.92), handlelength=1.3, borderaxespad=0.2, labelspacing=0.25)
-    save(figure, "por-que-federar")
+    axes[0].legend(loc="upper right", handlelength=1.0, handleheight=0.9, handletextpad=0.5, borderaxespad=0.1,
+                   labelspacing=0.3)
+    save(figure, "formas-de-federar")
     return table.drop(columns="clientes").round(1)
 
 
@@ -1234,7 +1270,7 @@ def traffic() -> pd.DataFrame:
 # ---------------------------------------------------------------------------------------------------------------
 
 DATASETS = {"nutrition5k": "Nutrition5k", "omni": "OmniFood8K", "nvreal": "NutritionVerse-Real"}
-DATASET_COLOURS = {"nutrition5k": BLUE, "omni": ORANGE, "nvreal": AQUA}
+DATASET_COLOURS = {"nutrition5k": "#1f7d4d", "omni": "#bd8a14", "nvreal": "#7d459e"}
 
 
 def dataset_table(root: Path = UNIFIED) -> pd.DataFrame:
@@ -1279,7 +1315,6 @@ def dataset_features(count: int = 300, model: str = "dinov2_s", root: Path = UNI
         out[f"{source}_features"] = features.numpy()
         out[f"{source}_mean"] = images.mean(0).transpose(1, 2, 0)
         out[f"{source}_examples"] = images[:3].transpose(0, 2, 3, 1)
-        out[f"{source}_mass"] = rows.total_mass.to_numpy()
     cache.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(cache, **out)
     return out
@@ -1302,59 +1337,52 @@ def dataset_separation(samples: dict) -> tuple[float, pd.DataFrame]:
 
 
 def figure_datasets() -> dict:
-    """The three datasets side by side: what their photos look like (the mean photo and three examples), how
-    their portions are distributed, and where the Nutrition5k model places them in its feature space."""
+    """The three datasets side by side, one row each: the mean of 300 photos as the model receives them, three
+    examples and how much the dishes of all its photos weigh."""
     style()
     samples = dataset_features()
     accuracy, distance = dataset_separation(samples)
-    figure = plt.figure(figsize=(WIDTH, 3.25))
-    grid = figure.add_gridspec(3, 6, width_ratios=[1, 1, 1, 1, 1.0, 3.3], wspace=0.04, hspace=0.08)
+    weights = pd.read_csv(UNIFIED / "manifest.csv").groupby("source")["total_mass"]
+    figure = plt.figure(figsize=(WIDTH, 3.15))
+    grid = figure.add_gridspec(3, 6, width_ratios=[1, 1, 1, 1, 0.12, 2.1], wspace=0.05, hspace=0.12)
+    bins = np.geomspace(15, 2500, 28)
+    masses = None
     for row, (source, name) in enumerate(DATASETS.items()):
         for column, image in enumerate([samples[f"{source}_mean"], *samples[f"{source}_examples"]]):
             axis = figure.add_subplot(grid[row, column])
             axis.imshow(np.clip(image, 0, 1))
-            axis.set_xticks([])
-            axis.set_yticks([])
+            axis.set(xticks=[], yticks=[])
             axis.grid(visible=False)
             for spine in axis.spines.values():
-                spine.set_visible(column == 0)
-                spine.set_color(DATASET_COLOURS[source])
-                spine.set_linewidth(1.6)
-            if row == 0 and column == 0:
-                axis.set_title("(a) Foto media y tres ejemplos")
+                spine.set_visible(False)
             if column == 0:
-                axis.set_ylabel(name.replace("NutritionVerse-Real", "NutritionVerse-\nReal"), fontsize=8)
-    right = grid[:, 5].subgridspec(2, 1, hspace=0.78)
-    masses = figure.add_subplot(right[0])
-    bins = np.geomspace(15, 2500, 28)
-    for source, name in DATASETS.items():
-        counts, edges = np.histogram(samples[f"{source}_mass"], bins=bins)
-        masses.step(edges[:-1], counts / counts.sum() * 100, where="post", color=DATASET_COLOURS[source], label=name)
-    masses.set(xscale="log", xlabel="masa real del plato (g)", ylabel="% de las fotos", title="(b) Tamaño de las raciones")
-    masses.set_xticks([20, 50, 100, 200, 500, 2000], ["20", "50", "100", "200", "500", "2.000"])
-    masses.minorticks_off()
-    for name, x, y, align in (("Nutrition5k", 17, 8.5, "left"), ("OmniFood8K", 150, 19.5, "right"),
-                              ("NutritionVerse-\nReal", 800, 17, "left")):
-        masses.text(x, y, name, fontsize=8, ha=align, va="center", linespacing=1.1)
-    space = figure.add_subplot(right[1])
-    sweep, chosen = zoom_sweep(), reframed()
-    sweep = sweep[sweep.parte == "informa"]
-    for source, name in DATASETS.items():
-        part = sweep[sweep.conjunto == name]
-        space.plot(1 / part.zoom, part["masa predicha / real"], color=DATASET_COLOURS[source], marker="o", markersize=3)
-        best = part[part.zoom == chosen.loc[name, "zoom elegido"]]
-        space.scatter(1 / best.zoom, best["masa predicha / real"], s=70, facecolor="none",
-                      edgecolor=DATASET_COLOURS[source], linewidth=1.2, zorder=3)
-    space.axhline(1, color=INK, linewidth=0.7)
-    space.set(xscale="log", yscale="log", xlabel="aumento del plato (recorte central)",
-              ylabel="masa predicha / real", title="(c) Masa según el encuadre")
-    space.set_xticks([1, 1.54, 2, 2.5, 3.33], ["×1", "×1,5", "×2", "×2,5", "×3,3"])
-    space.set_yticks([0.25, 0.5, 1, 2], ["0,25", "0,5", "1", "2"])
-    space.minorticks_off()
-    save(figure, "tres-conjuntos")
+                axis.set_ylabel(name.replace("NutritionVerse-Real", "NutritionVerse-\nReal"), fontsize=8.5)
+            if row == 0 and column < 2:
+                axis.set_title("(a) Media" if column == 0 else "Ejemplos")
+        masses = figure.add_subplot(grid[row, 5], sharex=masses, sharey=masses)
+        mass = weights.get_group(source)
+        counts, edges = np.histogram(mass, bins=bins)
+        masses.bar(edges[:-1], counts / counts.sum() * 100, width=np.diff(edges), align="edge",
+                   color=DATASET_COLOURS[source], edgecolor="white", linewidth=0.3)
+        median = float(np.median(mass))
+        masses.axvline(median, color=INK, linewidth=0.8)
+        masses.annotate(f"mediana {median:.0f} g", (median, 23), xytext=(-4 if row == 2 else 4, 0),
+                        textcoords="offset points", ha="right" if row == 2 else "left", va="center", fontsize=8.5)
+        masses.set(xscale="log", ylim=(0, 26), yticks=[0, 10, 20])
+        masses.yaxis.tick_right()
+        masses.spines["left"].set_visible(False)
+        masses.tick_params(axis="y", length=0)
+        masses.set_xticks([20, 50, 200, 500, 2000], ["20", "50", "200", "500", "2.000"])
+        masses.minorticks_off()
+        masses.grid(axis="x", visible=False)
+        masses.tick_params(axis="x", labelbottom=row == 2)
+        if row == 0:
+            masses.set_title("(b) Masa del plato (% de las fotos)")
+    masses.set_xlabel("masa real (g)")
+    save(figure, "fotos-tres-conjuntos")
     return {"etiquetas": dataset_table().round(2), "acierto al adivinar el conjunto": accuracy,
-            "distancia entre centroides": distance.round(2), "reencuadre": chosen.round(2),
-            "barrido": sweep.round(2)}
+            "distancia entre centroides": distance.round(2), "reencuadre": reframed().round(2),
+            "barrido": zoom_sweep().query("parte == 'informa'").round(2)}
 
 
 ZOOMS = (1.0, 0.8, 0.65, 0.5, 0.4, 0.3)

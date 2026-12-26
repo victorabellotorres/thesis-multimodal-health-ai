@@ -1,133 +1,160 @@
 <!DOCTYPE html>
 <html lang="es" data-theme="papel">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nutrición desde una foto · demostrador</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/css/demo.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NutriLens · Análisis nutricional</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/css/demo.css">
 </head>
 <body>
-<header class="strip">
-  <div class="strip-row">
-    <a class="brand" href="#foto"><b>Nutrición desde una foto</b><span id="device-label">demostrador</span></a>
-    <div class="vitals" id="vitals" title="Lecturas en directo de esta máquina">
-      <span class="vital state"><span class="led" id="led"></span><b id="vital-state">conectando</b></span>
-      <span class="vital"><i>CPU</i><b id="vital-temp">—</b></span>
-      <span class="vital"><i>RAM libre</i><b id="vital-ram">—</b></span>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+  <symbol id="scan-icon" viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M2 12h20"/></symbol>
+  <symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+  <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="camera" viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V9q0-2 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="info-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></symbol>
+  <symbol id="scale" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7 8q5-4 10 0l-2 4H9Zm5 4 1-3"/></symbol>
+  <symbol id="fire" viewBox="0 0 24 24"><path d="M11 2c1 6-7 8-7 13a8 8 0 0 0 16-1q0-4-4-7 0 4-2 4c1-3 0-6-3-9Z"/><path d="M9 19q-1-2 3-6 4 4 3 6"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+  <symbol id="zoom-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+  <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+</svg>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="#analisis">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="13" fill="currentColor"/><g stroke="#fff" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 16v-4q0-4 4-4h4m8 24h4q4 0 4-4v-4"/><path d="M14 26C9 13 24 15 28 11c0 11-4 17-14 15Zm-3 3 10-10"/></g></svg>
+      NutriLens
+    </a>
+    <nav aria-label="Secciones">
+      <a href="#analisis">Análisis</a><a href="#modelos">Modelos</a><a href="#placa">Placa</a><a href="#metodo">Cómo funciona</a>
+    </nav>
+    <div class="tools">
+      <a href="#placa" id="vitals"><span class="led" id="led"></span><span id="device-label">Conectando…</span><span class="sr" id="vital-state"></span></a>
+      <button class="icon" id="theme" type="button" aria-label="Modo oscuro"><svg><use href="#moon"/></svg></button>
     </div>
-    <button class="theme" id="theme" type="button" aria-pressed="false" title="Cambiar entre papel y fósforo">Fósforo</button>
   </div>
-  <nav class="stations" aria-label="Secciones">
-    <a href="#foto"><i>01</i>La foto</a>
-    <a href="#modelos"><i>02</i>Los modelos</a>
-    <a href="#lectura"><i>03</i>La lectura</a>
-    <a href="#placa"><i>04</i>La placa</a>
-    <a href="#por-dentro"><i>05</i>Por dentro</a>
-    <a href="#limites"><i>06</i>Límites</a>
-  </nav>
 </header>
-
-<main>
-  <p class="intro">Masa, energía, grasa, carbohidratos y proteína de un plato a partir de una sola foto cenital. Los modelos se ejecutan en la CPU de esta máquina, sin internet.</p>
-
-  <div class="console">
-    <!-- ============================================================ 01 la foto -->
-    <section class="station" id="foto" aria-labelledby="t-foto">
-      <header class="station-head"><span class="no">01</span><h2 id="t-foto">La foto</h2><span class="hint" id="photo-hint">un ejemplo, una foto tuya o la cámara</span></header>
-      <div class="sources">
-        <div class="seg" id="source" role="group" aria-label="Cámara"></div>
-        <label class="btn">Hacer foto<input type="file" accept="image/*" capture="environment" id="shot" hidden></label>
-        <label class="btn">Subir archivo<input type="file" accept="image/*" id="file" hidden></label>
+<main class="wrap">
+  <p id="startup-error" role="alert" hidden>No se ha podido conectar con el servidor. <button onclick="location.reload()">Reintentar</button></p>
+  <section id="analisis">
+    <div class="heading">
+      <h1>Análisis del plato</h1>
+      <div class="actions">
+        <button data-file="file"><svg><use href="#upload"/></svg>Subir foto</button>
+        <input type="file" accept="image/*" id="file" hidden>
+        <button data-open="cameras"><svg><use href="#camera"/></svg>Cámara</button>
       </div>
-      <div class="viewer" id="viewer">
-        <img id="stream" alt="Vista de la cámara" hidden>
-        <video id="video" playsinline muted hidden></video>
-        <img id="still" alt="Foto que se analiza" hidden>
-        <div class="viewer-empty" id="viewer-empty">Sin cámara. Elige un plato de ejemplo o sube una foto.</div>
-        <div class="frame" id="frame" aria-hidden="true">
-          <div class="frame-box" id="frame-box">
-            <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-            <div class="ruler" id="ruler" hidden></div>
-            <div class="scan-line"></div>
-            <div class="scan-grid" id="scan-grid"></div>
-            <span class="frame-tag" id="frame-tag">lo que ve el modelo</span>
+    </div>
+    <div class="workspace">
+      <div class="photo">
+        <div class="viewer" id="viewer">
+          <img id="stream" alt="Vista de la cámara" hidden>
+          <video id="video" playsinline muted hidden></video>
+          <img id="still" alt="Plato que se analiza" hidden>
+          <div class="viewer-empty" id="viewer-empty">Elige un ejemplo o sube una foto.</div>
+          <div class="frame" id="frame" aria-hidden="true" hidden>
+            <div class="frame-box" id="frame-box">
+              <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+              <div class="ruler" id="ruler" hidden></div><div class="scan-line"></div>
+              <div class="scan-grid" id="scan-grid"></div><span id="frame-tag"></span>
+            </div>
+          </div>
+          <span id="origin" hidden></span>
+          <div class="viewer-tools">
+            <button id="zoom-row" title="Acercar la cámara" aria-label="Acercar la cámara" data-open="zoom-panel" hidden><svg><use href="#zoom-icon"/></svg><span id="factor">1×</span></button>
+            <button class="icon" id="expand-photo" aria-label="Ampliar foto" hidden><svg><use href="#expand"/></svg></button>
           </div>
         </div>
+        <div class="row gallery-head"><h2>Platos de ejemplo</h2><button class="link" data-open="gallery"><svg><use href="#grid"/></svg>Ver todos</button></div>
+        <div id="shortcuts"></div>
       </div>
-      <div class="zoom-row" id="zoom-row" hidden>
-        <span class="label">Acercar la cámara</span>
-        <div class="seg" id="zoom" role="group" aria-label="Encuadre del plato de ejemplo"></div>
-        <p class="note">El plato es el mismo, pero parece más grande, y la masa que predicen los modelos sube.</p>
-      </div>
-      <div class="examples">
-        <div class="tabs" id="example-tabs" role="group" aria-label="Platos de ejemplo"></div>
-        <p class="note" id="example-text"></p>
-        <div class="thumbs" id="examples"></div>
-      </div>
-    </section>
-
-    <!-- ============================================================ 02 los modelos -->
-    <section class="station" id="modelos" aria-labelledby="t-modelos">
-      <header class="station-head"><span class="no">02</span><h2 id="t-modelos">Los modelos</h2><span class="hint" id="models-hint">se cargan la primera vez que se usan</span></header>
-      <div class="presets" id="presets" role="group" aria-label="Selecciones hechas"></div>
-      <div class="model-list" id="model-list"></div>
-      <p class="note" id="model-note"></p>
-      <div class="go"><button class="primary" id="scan" type="button" disabled>Elige una foto</button></div>
-    </section>
-
-    <!-- ============================================================ 03 la lectura -->
-    <section class="station" id="lectura" aria-labelledby="t-lectura" aria-live="polite">
-      <header class="station-head"><span class="no">03</span><h2 id="t-lectura">La lectura</h2><span class="hint" id="reading-hint">lo que estima cada modelo</span></header>
-      <p class="note" id="results-empty">Aquí salen los cinco valores de cada modelo, el valor real si la foto es un ejemplo y lo que tarda esta máquina en cargar y ejecutar cada uno.</p>
-      <div class="times" id="times" hidden></div>
-      <div class="readouts" id="results-body"></div>
-    </section>
-  </div>
-
-  <!-- ============================================================ 04 la placa -->
-  <section class="station wide" id="placa" aria-labelledby="t-placa">
-    <header class="station-head"><span class="no">04</span><h2 id="t-placa">La placa</h2><span class="hint" id="board-hint">leído de la propia máquina</span></header>
-    <div class="board-grid">
-      <div class="display live" id="live"></div>
-      <div class="sheet" id="server-state"></div>
-      <div class="sheet" id="identity"></div>
+      <section id="lectura" class="panel summary" aria-label="Análisis nutricional">
+        <div id="results-body"></div>
+        <div class="controls">
+          <div class="row"><h2>Modelos seleccionados</h2><a href="#modelos" class="link"><svg><use href="#sliders"/></svg>Cambiar</a></div>
+          <div id="selection"></div>
+          <button class="primary" id="scan" disabled><svg><use href="#scan-icon"/></svg><span>Preparando…</span></button>
+          <div class="progress-row" hidden id="running">
+            <span id="progress"></span>
+            <button class="link" data-open="comparison" id="see-times">Ver tiempos</button>
+          </div>
+          <span class="sr" id="status" role="status"></span>
+          <p class="fail" role="alert" id="error" hidden></p>
+        </div>
+      </section>
     </div>
-    <div class="bench" id="bench"></div>
   </section>
-
-  <!-- ============================================================ 05 por dentro -->
-  <section class="station wide" id="por-dentro" aria-labelledby="t-dentro">
-    <header class="station-head"><span class="no">05</span><h2 id="t-dentro">Por dentro</h2><span class="hint">qué le pasa a la foto y cómo la mira cada modelo</span></header>
-
-    <h3 class="sub">Qué le pasa a la foto</h3>
-    <p class="note wide-note">Lo mismo que en el entrenamiento: un recorte fijo, 224 × 224 píxeles y tres matrices de números. Se actualiza con cada análisis.</p>
-    <ol class="steps" id="steps"></ol>
-
-    <h3 class="sub">Los modelos elegidos</h3>
-    <p class="note wide-note">Redes convolucionales, híbridas y transformers, entrenados con el mismo protocolo. Algunos se entrenaron además con OmniFood8K o con fotos de móvil de NutritionVerse-Real.</p>
-    <div class="model-cards" id="model-cards"></div>
-
-    <h3 class="sub">Qué zonas pesan en la predicción</h3>
-    <div class="occlusion">
-      <div class="occlusion-head">
-        <p class="note wide-note">Se tapa un cuadrado gris de 32 píxeles en cada posición y se mide cuánto baja la predicción. Cuanto más naranja, más aporta esa zona. Mismo método para todos los modelos, calculado de antemano en el portátil.</p>
+  <section id="modelos" hidden>
+    <div class="heading"><h1>Modelos</h1><span class="note" id="models-hint"></span></div>
+    <div class="panel">
+      <h2>Elige uno o varios modelos</h2>
+      <div class="seg" id="presets" role="group" aria-label="Selecciones rápidas"></div>
+      <div id="model-list"></div>
+    </div>
+    <div class="return panel"><span id="chosen-count"></span><a class="primary" href="#analisis">Volver al análisis <svg><use href="#arrow"/></svg></a></div>
+    <p class="note" id="model-note"></p>
+    <details><summary>Ficha y errores de cada modelo seleccionado</summary><div class="model-cards" id="model-cards"></div></details>
+  </section>
+  <section id="placa" hidden>
+    <div class="heading"><h1 id="board-hint">Placa</h1></div>
+    <div class="panel live" id="live"></div>
+    <details><summary>Actividad del servidor</summary><div class="sheet" id="server-state"></div></details>
+    <details><summary>Especificaciones del equipo</summary><div class="sheet" id="identity"></div></details>
+    <details><summary>Rendimiento de los modelos</summary><div class="bench" id="bench"></div></details>
+  </section>
+  <section id="metodo" hidden>
+    <div class="heading"><h1>Cómo funciona</h1></div>
+    <p class="intro">Cada modelo estima cinco valores a partir de una foto. El análisis se ejecuta en la CPU del equipo que sirve esta página, sin enviar la foto a la nube.</p>
+    <details open><summary>De la foto a la estimación</summary><ol class="steps" id="steps"></ol></details>
+    <details id="occlusion-panel"><summary>¿Qué zonas influyen en la predicción?</summary>
+      <div class="occlusion">
+        <p>En estos ejemplos se taparon distintas zonas con un cuadrado de 32 píxeles. El naranja indica cuánto bajó la predicción al tapar cada zona. Los mapas se calcularon previamente en el portátil.</p>
         <div class="seg" id="occlusion-target" role="group" aria-label="Objetivo"></div>
+        <div class="occlusion-dishes" id="occlusion-dishes"></div><div class="occlusion-maps" id="occlusion-maps"></div>
       </div>
-      <div class="occlusion-dishes" id="occlusion-dishes"></div>
-      <div class="occlusion-maps" id="occlusion-maps"></div>
-    </div>
+    </details>
+    <details id="limites"><summary>Errores y límites de las estimaciones</summary><div class="limits" id="limits"></div></details>
   </section>
-
-  <!-- ============================================================ 06 límites -->
-  <section class="station wide" id="limites" aria-labelledby="t-limites">
-    <header class="station-head"><span class="no">06</span><h2 id="t-limites">Límites</h2><span class="hint">dónde acierta y dónde no, medido en el trabajo</span></header>
-    <div class="limits" id="limits"></div>
-  </section>
-
-  <footer class="foot">Prototipo de un trabajo de fin de grado (FIB · UPC). No está validado clínicamente y no es un consejo nutricional.</footer>
+  <footer><span>TFG · FIB · UPC</span><a href="#limites"><svg><use href="#info-icon"/></svg>Prototipo experimental sin validación clínica</a></footer>
 </main>
-
+<dialog id="gallery" aria-labelledby="gallery-title">
+  <div class="row"><h2 id="gallery-title">Platos de ejemplo</h2><button class="icon" data-close aria-label="Cerrar"><svg><use href="#close"/></svg></button></div>
+  <div class="seg" id="example-tabs" role="group" aria-label="Conjunto de ejemplos"></div>
+  <p class="note" id="example-text"></p><div id="examples"></div>
+</dialog>
+<dialog id="cameras" aria-labelledby="camera-title">
+  <div class="row"><h2 id="camera-title">Cámara</h2><button class="icon" data-close aria-label="Cerrar"><svg><use href="#close"/></svg></button></div>
+  <p id="photo-hint" class="note"></p>
+  <div id="source"></div>
+  <button data-file="shot"><svg><use href="#camera"/></svg>Hacer foto</button>
+  <input type="file" accept="image/*" capture="environment" id="shot" hidden>
+</dialog>
+<dialog id="zoom-panel" aria-labelledby="zoom-title">
+  <div class="row"><h2 id="zoom-title">Acercar la cámara</h2><button class="icon" data-close aria-label="Cerrar"><svg><use href="#close"/></svg></button></div>
+  <p>Elige un encuadre para repetir el análisis. El plato pesa lo mismo, pero ocupa más espacio en la imagen.</p>
+  <div class="seg" id="zoom" role="group" aria-label="Encuadre"></div>
+</dialog>
+<dialog id="photo-panel" aria-label="Fotografía ampliada">
+  <button class="icon" data-close aria-label="Cerrar"><svg><use href="#close"/></svg></button><img id="large-photo" alt="Foto completa del plato">
+</dialog>
+<dialog id="explanation" aria-labelledby="explanation-title">
+  <div class="row"><h2 id="explanation-title">Cómo leer los valores</h2><button class="icon" data-close aria-label="Cerrar"><svg><use href="#close"/></svg></button></div>
+  <p>La referencia es el valor registrado en el conjunto de datos. Solo está disponible para los platos de ejemplo.</p>
+  <p>El anillo representa la proporción en gramos de cada macronutriente sobre la suma de los tres. La energía y la masa del plato son valores independientes.</p>
+  <p>Al analizar la foto, cada modelo genera su propia estimación. En la comparación puedes consultar las diferencias y los tiempos de ejecución.</p>
+</dialog>
+<dialog id="comparison" aria-labelledby="compare-title">
+  <div class="row"><h2 id="compare-title">Comparar resultados</h2><button class="icon" data-close aria-label="Cerrar"><svg><use href="#close"/></svg></button></div>
+  <div id="comparison-body"></div>
+  <details id="timing-panel"><summary>Tiempos de ejecución</summary><div id="times" hidden></div></details>
+</dialog>
 <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
 <script src="/static/js/app.js"></script>
 </body>

@@ -1,9 +1,19 @@
 # Demostrador: nutrición desde una foto en el Arduino UNO Q
 
-Una web servida por la propia placa. Se pone el plato bajo la cámara, se pulsa *Escanear* y los modelos (ONNX, en la
-CPU de la placa) dan masa, energía, grasa, carbohidratos y proteína. La página enseña también cada paso de la foto
-(recorte, 224 px, canales normalizados), cómo trocea la imagen cada modelo, dónde mira y doce platos de test con su
-valor real. Cualquiera en la misma WiFi puede entrar desde el móvil y subir una foto.
+NutriLens es una web servida por la propia placa. Los modelos ONNX estiman masa, energía, grasa, carbohidratos
+y proteína en la CPU de la placa. Se puede usar la cámara, subir una foto o elegir uno de los 190 ejemplos.
+Cualquiera en la misma WiFi puede entrar desde el móvil y subir una foto.
+
+- **Análisis.** Sin cámara en la placa, la vista inicial muestra la referencia de un ejemplo de Nutrition5k.
+  *Analizar plato* ejecuta los modelos seleccionados. Elegir otra foto también lanza el análisis.
+  El selector cambia entre las estimaciones y la referencia sin repetir la inferencia. El anillo muestra la
+  proporción en gramos de cada macronutriente sobre la suma de los tres. Las kcal del centro son independientes.
+  *Comparar* muestra las diferencias con la referencia y permite desplegar los tiempos. Para fotos propias,
+  sin referencia, se muestra el error medio en el test de Nutrition5k junto a cada estimación.
+- **Modelos.** Selección por modelo o por grupo, con fichas y errores desplegables. Cambiar la selección conserva
+  la foto y deja el siguiente análisis listo para ejecutar.
+- **Placa.** Telemetría en directo, actividad del servidor, especificaciones y banco de pruebas.
+- **Cómo funciona.** Pasos de la última foto analizada, mapas de oclusión precalculados y límites del método.
 
 | Archivo | Qué hace | Dónde corre |
 |---|---|---|
@@ -17,7 +27,7 @@ valor real. Cualquiera en la misma WiFi puede entrar desde el móvil y subir una
 | `run.sh` | Arranca el servidor (o `./run.sh bench.py`) con las dependencias de `pylib/` | placa |
 | `board.sh` | Maneja la placa por USB: `start`, `stop`, `restart`, `status`, `log [-f]`, `shell` | portátil |
 | `config.json` | Recorte de la cámara, cámara, hilos, nombre del equipo | placa |
-| `web/` | La página: 01 La foto, 02 Los modelos, 03 La lectura, 04 La placa, 05 Por dentro, 06 Límites. Tipografías Bricolage Grotesque e IBM Plex Mono (SIL OFL 1.1, en `web/vendor/fonts/` con sus licencias, porque la placa no tiene internet) | navegador |
+| `web/` | Interfaz sin dependencias externas. Tipografías Bricolage Grotesque e IBM Plex Mono (SIL OFL 1.1, en `web/vendor/fonts/` con sus licencias) | navegador |
 | `assets/` | Lo que genera `export_models.py`: pesos e imágenes del dataset, **fuera de Git** | placa |
 
 ## Pasos
@@ -70,20 +80,20 @@ del lado corto). Si la cámara no queda centrada sobre el plato, se mueve ahí.
 ## Qué enseña además del escáner
 
 - **Platos de prueba, por grupos:** los doce de test, los que fallan todos los modelos, otra cámara (OmniFood8K, 105
-  fotos) y fotos de móvil (NutritionVerse-Real, 67), ordenados por calorías; en el ordenador se ven tres filas y el
-  resto se desplaza, y en el móvil se pasan de lado. En los dos últimos, comparar un modelo de Nutrition5k con uno
+  fotos) y fotos de móvil (NutritionVerse-Real, 67). Bajo la foto hay seis accesos rápidos y *Ver todos* abre
+  la galería agrupada. En los dos últimos grupos, comparar un modelo de Nutrition5k con uno
   «+ OmniFood8K» o «+ Omni + NV-Real».
 - **El escáner con cada tipo de foto:** los ejemplos de Nutrition5k y OmniFood8K salen con el fotograma entero de su
   cámara (640 × 480, en `assets/dishes/full/`) y el cuadro en el recorte fijo de su conjunto: 448 × 448 en (146, 0) y
   480 × 480 en (60, 0). Las fotos de NV-Real no se recortan; se rellenaron con bandas negras hasta ser cuadradas, y
   así salen. El modelo sigue leyendo el recorte guardado del conjunto, así que sus valores no cambian; el fotograma
   entero solo se enseña. Las fotos subidas y las cámaras usan el cuadrado del centro.
-- **Acercar la cámara:** tras analizar un plato de ejemplo aparecen cuatro botones que repiten el análisis con solo
+- **Acercar la cámara:** la lupa de un plato de ejemplo ofrece cuatro encuadres que repiten el análisis con solo
   el centro de la foto (`zoom` en `/api/dish/<id>`: 1, 0,8, 0,65 y 0,5). El plato es el mismo, pero parece más grande,
   y la masa predicha sube: los modelos estiman la masa por el tamaño aparente. Probado en el portátil el 2026-12-07
   (un plato de 72 g: 70, 109 y 125 g con MobileNetV2) y desplegado en la placa ese día con
   `deploy.sh adb dishes`: un plato de 173 g da 219, 388 y 343 g con MobileNetV2 y 187, 307 y 470 g con DINOv2-S.
-- **La placa (04):** qué máquina es (modelo y chip del device tree, núcleos y frecuencias, memoria, disco, sistema,
+- **Placa:** qué máquina es (modelo y chip del device tree, núcleos y frecuencias, memoria, disco, sistema,
   versiones de Python y ONNX Runtime, red) y qué hace ahora (temperatura, carga, uso y frecuencia de cada núcleo,
   memoria del servidor, modelos en memoria, última inferencia), pedido a `/api/board` cada 4 s mientras la pestaña
   está visible; debajo, lo medido con `bench.py` en esa máquina. Servida desde el portátil enseña los datos del
@@ -94,7 +104,7 @@ del lado corto). Si la cámara no queda centrada sobre el plato, se mueve ahí.
 - **Sin contraseña.** Cualquiera en la misma red puede usar la página: solo para la demo, en una red propia. La WiFi de
   la universidad suele aislar los dispositivos; mejor un router o el móvil compartiendo datos.
 - **La cámara del móvil en directo** (`getUserMedia`) solo funciona con HTTPS o en `localhost`. Por `http://<ip>` la
-  página ofrece *Subir foto*, que abre la cámara del móvil igualmente.
+  página ofrece *Cámara → Hacer foto* para usar la aplicación de cámara del móvil.
 - **Memoria de la placa.** El servidor guarda en RAM cada modelo que se usa. Con `max_models_MB` (`config.json`,
   1.225 MB de ONNX) descarga el usado hace más tiempo cuando se pasa de ese total, y en un análisis con muchos modelos
   los carga de uno en uno (primero los que ya están en memoria). Con 1.225, DINOv2-L (1.219 MB) va siempre solo y los
